@@ -192,8 +192,11 @@ public class TripService extends Service implements LocationListener {
         }
         st.notifyChanged();
 
-        long interval = Geo.pollIntervalMs(dist, place.radiusM, st.speedMps);
-        requestUpdates(interval, Geo.minDistanceM(dist, place.radiusM));
+        int fixedSec = store.gpsIntervalSec();
+        long interval = Geo.effectivePollMs(fixedSec, dist,
+                place.radiusM, st.speedMps);
+        requestUpdates(interval, fixedSec > 0 ? 0
+                : Geo.minDistanceM(dist, place.radiusM));
 
         String eta = Geo.formatEta(
                 Geo.etaSeconds(dist, place.radiusM, st.speedMps));

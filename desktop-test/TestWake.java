@@ -525,6 +525,19 @@ public class TestWake {
                         OfflineTiles.tileKey(14, qcX, qcY)));
 
 
+        // --- v0.8: user-chosen GPS interval ---
+        check("gps interval: auto = adaptive",
+                Geo.effectivePollMs(0, 5000, 500, -1)
+                == Geo.pollIntervalMs(5000, 500, -1));
+        check("gps interval: fixed 5s far away",
+                Geo.effectivePollMs(5, 5000, 500, -1) == 5000);
+        check("gps interval: fixed 30s far away",
+                Geo.effectivePollMs(30, 20000, 500, -1) == 30000);
+        check("gps interval: safety floor near stop",
+                Geo.effectivePollMs(30, 600, 500, -1) <= 3000);
+        check("gps interval: 1s stays 1s near stop",
+                Geo.effectivePollMs(1, 600, 500, -1) == 1000);
+
         System.out.println("\n" + passed + " passed, " + failed + " failed");
         if (failed > 0) System.exit(1);
     }

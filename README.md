@@ -47,6 +47,11 @@ on low-end phones.
   in the APK. Offline, a trip reuses the *cached*
   route for that stop (labelled cached) or honestly falls back
   to a dashed "straight guide (offline)"
+- **Your GPS update interval** — Auto (adaptive, default) or
+  fixed 1 / 3 / 5 / 10 / 30 seconds in Settings, with a battery
+  note per choice; offline navigation follows the cached route
+  at your chosen interval, and near your stop the app always
+  checks often so you never sleep through it
 - **Battery-friendly adaptive GPS** — rare checks when you are
   far, frequent checks when you are near, so a long ride does not
   drain your phone; once a place is saved, the wake alarm itself

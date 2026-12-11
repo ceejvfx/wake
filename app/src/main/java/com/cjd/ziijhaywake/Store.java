@@ -218,6 +218,14 @@ public final class Store {
         prefs.edit().putBoolean("voiceGuidance", b).apply();
     }
 
+    /** GPS update interval seconds; 0 = Auto (adaptive). */
+    public int gpsIntervalSec() {
+        return prefs.getInt("gpsIntervalSec", 0);
+    }
+    public void setGpsIntervalSec(int sec) {
+        prefs.edit().putInt("gpsIntervalSec", sec).apply();
+    }
+
     public boolean onboarded() { return prefs.getBoolean("onboarded", false); }
     public void setOnboarded() {
         prefs.edit().putBoolean("onboarded", true).apply();

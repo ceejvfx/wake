@@ -47,6 +47,23 @@ public final class Geo {
         return base;
     }
 
+    /**
+     * Effective GPS interval honoring the user's choice
+     * (fixedSec: 0 = Auto/adaptive, else 1/3/5/10/30 seconds).
+     * Safety floor: within twice the wake radius the app never
+     * waits longer than the adaptive interval, so a slow chosen
+     * interval can never sleep through the stop. Offline
+     * navigation uses the same fixes against the cached route.
+     */
+    public static long effectivePollMs(int fixedSec, double distanceM,
+                                       double radiusM, double speedMps) {
+        long adaptive = pollIntervalMs(distanceM, radiusM, speedMps);
+        if (fixedSec <= 0) return adaptive;
+        long fixed = fixedSec * 1000L;
+        if (distanceM <= radiusM * 2) return Math.min(fixed, adaptive);
+        return fixed;
+    }
+
     /** Minimum movement between fixes, paired with the interval. */
     public static float minDistanceM(double distanceM, double radiusM) {
         double remaining = Math.max(0, distanceM - radiusM);

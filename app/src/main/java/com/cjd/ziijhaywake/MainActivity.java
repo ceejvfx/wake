@@ -2318,6 +2318,59 @@ public class MainActivity extends Activity {
         voiceRow.addView(voiceSwitch);
         voiceCard.addView(voiceRow);
 
+        // GPS update interval (Auto adaptive or fixed seconds)
+        LinearLayout gpsCard = card(page);
+        gpsCard.addView(label("GPS update interval", 17, true, cInk));
+        TextView gpsNote = label("", 14, false, cInkSoft);
+        gpsNote.setPadding(0, dp(3), 0, dp(6));
+        gpsCard.addView(gpsNote);
+        LinearLayout gpsSeg = new LinearLayout(this);
+        gpsSeg.setOrientation(LinearLayout.HORIZONTAL);
+        gpsSeg.setBackground(rounded(dark ? 0xFF2C2C2E : 0xFFEFEFF0, 12));
+        gpsSeg.setPadding(dp(3), dp(3), dp(3), dp(3));
+        int[] gpsChoices = {0, 1, 3, 5, 10, 30};
+        String[] gpsNames = {"Auto", "1s", "3s", "5s", "10s", "30s"};
+        String[] gpsNotes = {
+            "Auto checks rarely when far, often when near. "
+                    + "Best battery. Recommended.",
+            "Every 1 second: smoothest navigation, highest "
+                    + "battery use.",
+            "Every 3 seconds: smooth navigation, high "
+                    + "battery use.",
+            "Every 5 seconds: good balance for navigation "
+                    + "and battery.",
+            "Every 10 seconds: lighter on battery; turns "
+                    + "update less often.",
+            "Every 30 seconds: lightest on battery; "
+                    + "navigation updates in steps."};
+        TextView[] gpsBtns = new TextView[gpsChoices.length];
+        Runnable paintGps = () -> {
+            int sel = 0;
+            for (int i = 0; i < gpsChoices.length; i++) {
+                if (gpsChoices[i] == store.gpsIntervalSec()) sel = i;
+            }
+            paintSegment(gpsBtns, sel);
+            gpsNote.setText(gpsNotes[sel]
+                    + " Works offline from the cached route. "
+                    + "Near your stop the app always checks "
+                    + "often, so you never sleep through it.");
+        };
+        for (int i = 0; i < gpsChoices.length; i++) {
+            final int sec = gpsChoices[i];
+            TextView b = label(gpsNames[i], 15, true, cInk);
+            b.setGravity(Gravity.CENTER);
+            b.setPadding(dp(4), dp(9), dp(4), dp(9));
+            b.setOnClickListener(v -> {
+                store.setGpsIntervalSec(sec);
+                paintGps.run();
+            });
+            gpsBtns[i] = b;
+            gpsSeg.addView(b, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        }
+        gpsCard.addView(gpsSeg);
+        paintGps.run();
+
         offlineCard(page);
 
         // Theme
@@ -2355,7 +2408,7 @@ public class MainActivity extends Activity {
         LinearLayout about = card(page);
         about.addView(label("About", 17, true, cInk));
         TextView aboutText = label(
-                "ZiiJHayWake v0.7\nWake up at your stop.\n\n"
+                "ZiiJHayWake v0.8\nWake up at your stop.\n\n"
                 + "Made by Carl Justine Dagohoy / ZiiJHayy\n\n"
                 + "Map data \u00A9 OpenStreetMap contributors; "
                 + "road routes by OSRM when online, cached for "
