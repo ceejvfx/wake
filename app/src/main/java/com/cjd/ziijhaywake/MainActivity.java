@@ -105,6 +105,8 @@ public class MainActivity extends Activity {
     private MediaPlayer previewPlayer;
     private MapView tripMap, fullMap, pipMap;
     private TextView pipOverlay;
+    private ArrowView pipArrow;
+    private TextView pipDist, pipStreet, pipBottomEta, pipBottomSub;
     private boolean inPip;
     private static final String ACTION_PIP_CANCEL =
             "com.cjd.ziijhaywake.PIP_CANCEL";
@@ -131,8 +133,13 @@ public class MainActivity extends Activity {
     private final NavLogic.Announcer announcer = new NavLogic.Announcer();
     private LinearLayout tripNavBanner, fullNavBanner;
     private ArrowView tripNavArrow, fullNavArrow;
-    private TextView tripNavDist, tripNavText, tripNavSub;
-    private TextView fullNavDist, fullNavText, fullNavSub;
+    private ArrowView tripThenArrow, fullThenArrow;
+    private LinearLayout tripThenRow, fullThenRow;
+    private TextView tripNavDist, tripNavText, tripNavSub, tripThenText;
+    private TextView fullNavDist, fullNavText, fullNavSub, fullThenText;
+    private TextView tripBarEta, tripBarSub, fullBarEta, fullBarSub;
+    private TextView tripSpeedChip, fullSpeedChip;
+    private TextView tripVoiceBtn, fullVoiceBtn;
     private OfflineMaps offlineMaps;
     private TextToSpeech tts;
     private boolean ttsReady;
@@ -1562,6 +1569,7 @@ public class MainActivity extends Activity {
             } else if (p != null) map.centerOn(p.lat, p.lon, 15);
         }
         map.setBearing(st.bearingDeg, st.speedMps);
+        map.setAccuracy(st.accuracyM);
         map.fitTrip();
     }
 
@@ -1588,6 +1596,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
         seedMap(tripMap);
+        tripMap.setOverlayInsets(0, 58);
         tripMap.setAutoCamera(true);
         updateNav();
         tripMap.setOnTap(this::showFullMap);
@@ -1615,6 +1624,34 @@ public class MainActivity extends Activity {
             tripRecenter.setVisibility(View.GONE);
             if (tripMap != null) tripMap.setAutoCamera(true);
         });
+
+        // Speed chip (bottom-left, above the bottom bar).
+        tripSpeedChip = speedChip();
+        FrameLayout.LayoutParams scLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        scLp.gravity = Gravity.BOTTOM | Gravity.START;
+        scLp.setMargins(dp(10), 0, 0, dp(66));
+        frame.addView(tripSpeedChip, scLp);
+
+        // Voice guidance toggle (right side, under compass).
+        tripVoiceBtn = roundNavButton("");
+        paintVoiceBtn(tripVoiceBtn);
+        FrameLayout.LayoutParams vbLp = new FrameLayout.LayoutParams(
+                dp(44), dp(44));
+        vbLp.gravity = Gravity.TOP | Gravity.END;
+        vbLp.setMargins(0, dp(64), dp(12), 0);
+        frame.addView(tripVoiceBtn, vbLp);
+        tripVoiceBtn.setOnClickListener(v -> toggleVoice());
+
+        // Bottom ETA bar inside the map, game-minimap style.
+        LinearLayout tripBar = buildBottomBar(false);
+        FrameLayout.LayoutParams tbLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        tbLp.gravity = Gravity.BOTTOM;
+        frame.addView(tripBar, tbLp);
+        paintNavBars();
 
         tripMapHint = label("Tap the map to enlarge. Finding a "
                 + "road route to your stop\u2026 Drag or pinch to "
@@ -1671,72 +1708,99 @@ public class MainActivity extends Activity {
             paintFollowBtn();
         });
 
-        LinearLayout bar = new LinearLayout(this);
-        bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(dp(12), dp(12), dp(12), 0);
-        TextView close = mapChip("Close");
-        close.setOnClickListener(v -> fullDialog.dismiss());
-        bar.addView(close);
-        fullFollowBtn = mapChip("");
-        paintFollowBtn();
-        fullFollowBtn.setOnClickListener(v -> {
-            fullFollow = !fullFollow;
-            paintFollowBtn();
-            if (fullMap != null) fullMap.setAutoCamera(fullFollow);
-        });
-        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        blp.leftMargin = dp(10);
-        bar.addView(fullFollowBtn, blp);
-        TextView recenter = mapChip("Recenter");
-        recenter.setOnClickListener(v -> {
-            fullFollow = true;
-            paintFollowBtn();
-            if (fullMap != null) fullMap.setAutoCamera(true);
-        });
-        LinearLayout.LayoutParams rlp2 = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        rlp2.leftMargin = dp(10);
-        bar.addView(recenter, rlp2);
-        TextView floatChip = mapChip("Float");
-        LinearLayout.LayoutParams flp3 = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        flp3.leftMargin = dp(10);
-        bar.addView(floatChip, flp3);
-        floatChip.setOnClickListener(v -> {
-            if (fullDialog != null) fullDialog.dismiss();
-            // Let the dialog go away before shrinking to PiP.
-            new Handler(Looper.getMainLooper()).postDelayed(
-                    () -> enterPip(true), 250);
-        });
-        root.addView(bar, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
+        fullMap.setOverlayInsets(150, 76);
 
+        // Big violet navigation banner across the top.
         fullNavBanner = buildNavBanner();
         fillNavBanner(fullNavBanner, true);
         FrameLayout.LayoutParams nbLp2 = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         nbLp2.gravity = Gravity.TOP;
-        nbLp2.setMargins(dp(12), dp(64), dp(12), 0);
+        nbLp2.setMargins(dp(10), dp(10), dp(10), 0);
         root.addView(fullNavBanner, nbLp2);
 
+        // Right-side round buttons under the compass:
+        // voice toggle, follow toggle, float to PiP.
+        LinearLayout sideBtns = new LinearLayout(this);
+        sideBtns.setOrientation(LinearLayout.VERTICAL);
+        sideBtns.setGravity(Gravity.END);
+        fullVoiceBtn = roundNavButton("");
+        paintVoiceBtn(fullVoiceBtn);
+        fullVoiceBtn.setOnClickListener(v -> toggleVoice());
+        sideBtns.addView(fullVoiceBtn,
+                new LinearLayout.LayoutParams(dp(44), dp(44)));
+        fullFollowBtn = roundNavButton("");
+        paintFollowBtn();
+        LinearLayout.LayoutParams fbLp = new LinearLayout.LayoutParams(
+                dp(44), dp(44));
+        fbLp.topMargin = dp(10);
+        sideBtns.addView(fullFollowBtn, fbLp);
+        fullFollowBtn.setOnClickListener(v -> {
+            fullFollow = !fullFollow;
+            paintFollowBtn();
+            if (fullMap != null) fullMap.setAutoCamera(fullFollow);
+        });
+        TextView floatBtn = roundNavButton("Float");
+        floatBtn.setTextSize(11);
+        LinearLayout.LayoutParams flbLp = new LinearLayout.LayoutParams(
+                dp(44), dp(44));
+        flbLp.topMargin = dp(10);
+        sideBtns.addView(floatBtn, flbLp);
+        floatBtn.setOnClickListener(v -> {
+            if (fullDialog != null) fullDialog.dismiss();
+            new Handler(Looper.getMainLooper()).postDelayed(
+                    () -> enterPip(true), 250);
+        });
+        FrameLayout.LayoutParams sbLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        sbLp.gravity = Gravity.TOP | Gravity.END;
+        sbLp.setMargins(0, dp(216), dp(12), 0);
+        root.addView(sideBtns, sbLp);
+
+        // Recenter pill appears when the rider pans away.
+        TextView recenter = mapChip("Recenter");
+        FrameLayout.LayoutParams rcLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        rcLp.gravity = Gravity.TOP | Gravity.START;
+        rcLp.setMargins(dp(12), dp(162), 0, 0);
+        root.addView(recenter, rcLp);
+        recenter.setOnClickListener(v -> {
+            fullFollow = true;
+            paintFollowBtn();
+            if (fullMap != null) fullMap.setAutoCamera(true);
+        });
+
+        fullSpeedChip = speedChip();
+        FrameLayout.LayoutParams fscLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        fscLp.gravity = Gravity.BOTTOM | Gravity.START;
+        fscLp.setMargins(dp(10), 0, 0, dp(84));
+        root.addView(fullSpeedChip, fscLp);
+
         fullRouteLabel = label("Finding a road route\u2026",
-                14, true, Color.WHITE);
-        fullRouteLabel.setBackground(rounded(0xE67C3AED, 20));
-        fullRouteLabel.setPadding(dp(14), dp(8), dp(14), dp(8));
+                12, true, Color.WHITE);
+        fullRouteLabel.setBackground(rounded(0xCC7C3AED, 16));
+        fullRouteLabel.setPadding(dp(11), dp(6), dp(11), dp(6));
         FrameLayout.LayoutParams flp2 = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         flp2.gravity = Gravity.BOTTOM | Gravity.START;
-        flp2.setMargins(dp(12), 0, dp(12), dp(36));
+        flp2.setMargins(dp(10), 0, dp(12), dp(130));
         root.addView(fullRouteLabel, flp2);
         paintRouteLabels();
+
+        // Bottom bar: Exit | ETA + distance + arrival | Cancel.
+        LinearLayout fullBar = buildBottomBar(true);
+        FrameLayout.LayoutParams fbbLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        fbbLp.gravity = Gravity.BOTTOM;
+        root.addView(fullBar, fbbLp);
+        paintNavBars();
 
         fullDialog.setContentView(root);
         Window win = fullDialog.getWindow();
@@ -1749,7 +1813,13 @@ public class MainActivity extends Activity {
             fullRouteLabel = null;
             fullNavBanner = null;
             fullNavArrow = null;
+            fullThenArrow = null;
+            fullThenRow = null;
             fullNavDist = fullNavText = fullNavSub = null;
+            fullThenText = null;
+            fullBarEta = fullBarSub = null;
+            fullSpeedChip = null;
+            fullVoiceBtn = null;
             fullDialog = null;
         });
         fullDialog.show();
@@ -1767,9 +1837,49 @@ public class MainActivity extends Activity {
 
     private void paintFollowBtn() {
         if (fullFollowBtn != null) {
-            fullFollowBtn.setText(fullFollow
-                    ? "Follow: On" : "Follow: Off");
+            fullFollowBtn.setText(fullFollow ? "Follow" : "Free");
+            fullFollowBtn.setTextSize(10);
+            fullFollowBtn.setTextColor(fullFollow
+                    ? 0xFF7C3AED : cInkSoft);
         }
+    }
+
+    /** Round white map button (voice / follow / float). */
+    private TextView roundNavButton(String text) {
+        TextView b = label(text, 12, true, cInk);
+        b.setGravity(Gravity.CENTER);
+        GradientDrawable g = new GradientDrawable();
+        g.setShape(GradientDrawable.OVAL);
+        g.setColor(dark ? 0xE62C2C2E : 0xE6FFFFFF);
+        g.setStroke(dp(1), dark ? 0xFF48484A : 0xFFD8D2E8);
+        b.setBackground(g);
+        return b;
+    }
+
+    private TextView speedChip() {
+        TextView chip = label("-- km/h", 15, true, cInk);
+        chip.setGravity(Gravity.CENTER);
+        chip.setBackground(rounded(dark ? 0xE62C2C2E : 0xE6FFFFFF, 14));
+        chip.setPadding(dp(11), dp(7), dp(11), dp(7));
+        return chip;
+    }
+
+    private void paintVoiceBtn(TextView b) {
+        if (b == null) return;
+        boolean on = store.voiceGuidance();
+        b.setText(on ? "Voice" : "Muted");
+        b.setTextSize(10);
+        b.setTextColor(on ? 0xFF7C3AED : cInkSoft);
+    }
+
+    private void toggleVoice() {
+        boolean on = !store.voiceGuidance();
+        store.setVoiceGuidance(on);
+        paintVoiceBtn(tripVoiceBtn);
+        paintVoiceBtn(fullVoiceBtn);
+        if (!on) stopVoice();
+        else speak("Voice guidance on.");
+        toast(on ? "Voice guidance on" : "Voice guidance off");
     }
 
     /** Honest route wording: road route vs straight guide. */
@@ -1833,62 +1943,249 @@ public class MainActivity extends Activity {
 
     // ------------------------------------------------- turn-by-turn
 
-    /** Next-turn banner (violet card); tap opens the steps list. */
+    /**
+     * Big violet navigation banner (original Wake design):
+     * drawn turn arrow, distance large, street name, then-chip
+     * for the maneuver after next. Tap opens the steps list.
+     */
     private LinearLayout buildNavBanner() {
         LinearLayout banner = new LinearLayout(this);
-        banner.setOrientation(LinearLayout.HORIZONTAL);
-        banner.setGravity(Gravity.CENTER_VERTICAL);
-        banner.setBackground(rounded(0xFF7C3AED, 18));
-        banner.setPadding(dp(14), dp(10), dp(14), dp(10));
+        banner.setOrientation(LinearLayout.VERTICAL);
+        banner.setBackground(rounded(0xFF7C3AED, 20));
+        banner.setPadding(dp(16), dp(12), dp(16), dp(12));
         banner.setVisibility(View.GONE);
         banner.setOnClickListener(v -> showStepsList());
+        banner.setElevation(dp(6));
         return banner;
     }
 
     private void fillNavBanner(LinearLayout banner, boolean full) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
         ArrowView arrow = new ArrowView(this);
-        banner.addView(arrow, new LinearLayout.LayoutParams(
-                dp(48), dp(48)));
+        row.addView(arrow, new LinearLayout.LayoutParams(
+                dp(64), dp(64)));
         LinearLayout texts = new LinearLayout(this);
         texts.setOrientation(LinearLayout.VERTICAL);
-        texts.setPadding(dp(10), 0, 0, 0);
-        TextView dist = label("", 22, true, Color.WHITE);
-        TextView text = label("", 16, true, Color.WHITE);
+        texts.setPadding(dp(12), 0, 0, 0);
+        TextView dist = label("", 30, true, Color.WHITE);
+        TextView text = label("", 19, true, Color.WHITE);
+        text.setMaxLines(1);
+        text.setEllipsize(TextUtils.TruncateAt.END);
         TextView sub = label("", 12, false, 0xFFE9E4FF);
+        sub.setMaxLines(1);
+        sub.setEllipsize(TextUtils.TruncateAt.END);
         texts.addView(dist);
         texts.addView(text);
         texts.addView(sub);
-        banner.addView(texts, new LinearLayout.LayoutParams(
+        row.addView(texts, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         TextView tap = label("Steps", 13, true, Color.WHITE);
         tap.setBackground(rounded(0x33FFFFFF, 14));
         tap.setPadding(dp(10), dp(6), dp(10), dp(6));
-        banner.addView(tap);
+        row.addView(tap);
+        banner.addView(row);
+
+        // "Then" chip: the maneuver after the next one.
+        LinearLayout thenRow = new LinearLayout(this);
+        thenRow.setOrientation(LinearLayout.HORIZONTAL);
+        thenRow.setGravity(Gravity.CENTER_VERTICAL);
+        thenRow.setBackground(rounded(0xFF5B21B6, 14));
+        thenRow.setPadding(dp(10), dp(4), dp(12), dp(4));
+        LinearLayout.LayoutParams trLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        trLp.topMargin = dp(8);
+        TextView thenLabel = label("Then", 13, true, 0xFFC4B5FD);
+        thenRow.addView(thenLabel);
+        ArrowView thenArrow = new ArrowView(this);
+        LinearLayout.LayoutParams taLp = new LinearLayout.LayoutParams(
+                dp(26), dp(26));
+        taLp.leftMargin = dp(4);
+        thenRow.addView(thenArrow, taLp);
+        TextView thenText = label("", 13, true, Color.WHITE);
+        thenText.setMaxLines(1);
+        thenText.setEllipsize(TextUtils.TruncateAt.END);
+        thenRow.addView(thenText);
+        thenRow.setVisibility(View.GONE);
+        banner.addView(thenRow, trLp);
+
         if (full) {
             fullNavArrow = arrow; fullNavDist = dist;
             fullNavText = text; fullNavSub = sub;
+            fullThenArrow = thenArrow; fullThenRow = thenRow;
+            fullThenText = thenText;
         } else {
             tripNavArrow = arrow; tripNavDist = dist;
             tripNavText = text; tripNavSub = sub;
+            tripThenArrow = thenArrow; tripThenRow = thenRow;
+            tripThenText = thenText;
         }
+    }
+
+    /**
+     * Bottom navigation bar: ETA minutes large, distance and
+     * arrival time under it, Exit (full-screen) / Cancel trip.
+     */
+    private LinearLayout buildBottomBar(boolean full) {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setBackgroundColor(dark ? 0xF21C1C1E : 0xF2FFFFFF);
+        bar.setPadding(dp(14), dp(10), dp(14), dp(12));
+        bar.setElevation(dp(8));
+        if (full) {
+            TextView exit = label("\u2715", 20, true, cInk);
+            exit.setGravity(Gravity.CENTER);
+            GradientDrawable g = new GradientDrawable();
+            g.setShape(GradientDrawable.OVAL);
+            g.setColor(dark ? 0xFF2C2C2E : 0xFFF0EBFA);
+            exit.setBackground(g);
+            bar.addView(exit, new LinearLayout.LayoutParams(
+                    dp(48), dp(48)));
+            exit.setOnClickListener(v -> {
+                if (fullDialog != null) fullDialog.dismiss();
+            });
+        }
+        LinearLayout center = new LinearLayout(this);
+        center.setOrientation(LinearLayout.VERTICAL);
+        center.setGravity(Gravity.CENTER);
+        TextView eta = label("--", 26, true, 0xFF7C3AED);
+        eta.setGravity(Gravity.CENTER);
+        TextView sub = label("", 13, false, cInkSoft);
+        sub.setGravity(Gravity.CENTER);
+        center.addView(eta);
+        center.addView(sub);
+        bar.addView(center, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        if (TripState.get().active) {
+            TextView cancel = label("Cancel", 15, true, cError);
+            cancel.setGravity(Gravity.CENTER);
+            cancel.setBackground(rounded(
+                    dark ? 0xFF3A2326 : 0xFFFDECEC, 16));
+            cancel.setPadding(dp(14), dp(10), dp(14), dp(10));
+            bar.addView(cancel);
+            cancel.setOnClickListener(v -> confirmCancelTrip());
+        } else if (full) {
+            TextView spacer = label("", 15, true, cInk);
+            spacer.setPadding(dp(14), dp(10), dp(14), dp(10));
+            bar.addView(spacer);
+        }
+        if (full) { fullBarEta = eta; fullBarSub = sub; }
+        else { tripBarEta = eta; tripBarSub = sub; }
+        return bar;
+    }
+
+    private void confirmCancelTrip() {
+        TripState st = TripState.get();
+        new AlertDialog.Builder(this)
+                .setTitle("Cancel this trip?")
+                .setMessage("You will not be woken at "
+                        + st.placeName + ".")
+                .setPositiveButton("Cancel trip", (d, w) -> {
+                    TripService.send(this, TripService.ACTION_STOP);
+                    if (fullDialog != null) fullDialog.dismiss();
+                    showTab(0);
+                })
+                .setNegativeButton("Keep trip", null)
+                .show();
+    }
+
+    /** ETA seconds: road time when routed, else speed-based. */
+    private double etaSecondsNow() {
+        TripState st = TripState.get();
+        if (roadRoute && roadDurationS > 0) return roadDurationS;
+        if (st.active && st.distanceM >= 0) {
+            long e = Geo.etaSeconds(st.distanceM, st.radiusM,
+                    st.speedMps);
+            return e;
+        }
+        return -1;
+    }
+
+    private double remainingMetersNow() {
+        TripState st = TripState.get();
+        if (roadRoute && roadDistanceM > 0) return roadDistanceM;
+        return st.distanceM;
+    }
+
+    /** Paint bottom bars, speed chips and PiP bottom bar. */
+    private void paintNavBars() {
+        TripState st = TripState.get();
+        double etaS = etaSecondsNow();
+        double remM = remainingMetersNow();
+        String eta = NavLogic.etaMinutesLabel(etaS);
+        StringBuilder sub = new StringBuilder();
+        if (remM >= 0) sub.append(Geo.formatDistance(remM));
+        if (etaS >= 0) {
+            String arrival = new SimpleDateFormat("h:mm a",
+                    Locale.US).format(new Date(
+                    System.currentTimeMillis()
+                            + Math.round(etaS * 1000)));
+            if (sub.length() > 0) sub.append(" \u00B7 ");
+            sub.append(arrival);
+        }
+        if (st.active && sub.length() == 0) {
+            sub.append("Waiting for GPS\u2026");
+        }
+        if (!st.active && sub.length() == 0) {
+            sub.append(st.placeName.isEmpty()
+                    ? "No trip running" : st.placeName);
+        }
+        if (tripBarEta != null) tripBarEta.setText(eta);
+        if (tripBarSub != null) tripBarSub.setText(sub.toString());
+        if (fullBarEta != null) fullBarEta.setText(eta);
+        if (fullBarSub != null) fullBarSub.setText(sub.toString());
+        if (pipBottomEta != null) pipBottomEta.setText(eta);
+        if (pipBottomSub != null) pipBottomSub.setText(sub.toString());
+        String speed = TripLogic.formatSpeed(st.speedMps);
+        if (tripSpeedChip != null) tripSpeedChip.setText(speed);
+        if (fullSpeedChip != null) fullSpeedChip.setText(speed);
     }
 
     /**
      * Recompute the next turn from the latest existing GPS fix
      * (no extra polling) and paint both banners + voice.
+     * Without a road route the banner still guides to the stop
+     * (straight guide, labelled honestly) so navigation never
+     * goes blank offline.
      */
     private void updateNav() {
-        boolean show = currentRoute != null
+        boolean hasRoute = currentRoute != null
                 && !currentRoute.steps.isEmpty()
                 && !Double.isNaN(navUserLat);
-        if (!show) {
-            if (tripNavBanner != null) {
-                tripNavBanner.setVisibility(View.GONE);
-            }
-            if (fullNavBanner != null) {
-                fullNavBanner.setVisibility(View.GONE);
-            }
+        if (!hasRoute) {
             navState = null;
+            TripState st = TripState.get();
+            if (st.active) {
+                String dist = st.distanceM < 0 ? "--"
+                        : Geo.formatDistance(st.distanceM);
+                String sub = routeKnown && !roadRoute
+                        ? "Straight guide (offline) \u00B7 wake within "
+                                + Geo.formatDistance(st.radiusM)
+                        : "Finding a road route\u2026";
+                paintNavBanner(tripNavBanner, tripNavArrow,
+                        tripNavDist, tripNavText, tripNavSub,
+                        tripThenRow, tripThenArrow, tripThenText,
+                        NavLogic.Arrow.STRAIGHT, dist,
+                        "Head to " + st.placeName, sub, null);
+                paintNavBanner(fullNavBanner, fullNavArrow,
+                        fullNavDist, fullNavText, fullNavSub,
+                        fullThenRow, fullThenArrow, fullThenText,
+                        NavLogic.Arrow.STRAIGHT, dist,
+                        "Head to " + st.placeName, sub, null);
+                setCurrentRoadOnMaps("");
+            } else {
+                if (tripNavBanner != null) {
+                    tripNavBanner.setVisibility(View.GONE);
+                }
+                if (fullNavBanner != null) {
+                    fullNavBanner.setVisibility(View.GONE);
+                }
+            }
+            paintNavBars();
+            paintPipOverlay();
             return;
         }
         navState = NavLogic.navigate(currentRoute, navUserLat,
@@ -1908,36 +2205,71 @@ public class MainActivity extends Activity {
         String dist = navState.arrived ? "Arriving"
                 : navState.distanceToTurnM < 30 ? "Now"
                 : Geo.formatDistance(navState.distanceToTurnM);
-        String sub = (routeCached ? "Cached route \u00B7 " : "")
+        String street = step.name.isEmpty()
+                ? NavLogic.instruction(step) : step.name;
+        String sub = (step.name.isEmpty() ? ""
+                : NavLogic.instruction(step) + " \u00B7 ")
+                + (routeCached ? "Cached route \u00B7 " : "")
                 + (navState.offRouteM > NavLogic.OffRouteDetector
                         .THRESHOLD_M
                         ? "Off route \u00B7 rerouting when online"
-                        : "Driving-route guide for jeep/bus roads")
-                + " \u00B7 tap for all steps";
+                        : "Driving-route guide");
+        int thenIdx = NavLogic.thenIndex(currentRoute.steps,
+                navState.stepIndex);
+        RouteLogic.Step thenStep = thenIdx >= 0
+                ? currentRoute.steps.get(thenIdx) : null;
         double hint = navState.arrived ? 0
                 : navState.distanceToTurnM;
         if (tripMap != null) tripMap.setNavHints(hint);
         if (fullMap != null) fullMap.setNavHints(hint);
         if (pipMap != null) pipMap.setNavHints(hint);
+        setCurrentRoadOnMaps(NavLogic.currentRoad(
+                currentRoute.steps, navState.stepIndex));
         paintNavBanner(tripNavBanner, tripNavArrow, tripNavDist,
-                tripNavText, tripNavSub, step, dist, sub);
+                tripNavText, tripNavSub, tripThenRow, tripThenArrow,
+                tripThenText, NavLogic.arrowFor(step), dist, street,
+                sub, thenStep);
         paintNavBanner(fullNavBanner, fullNavArrow, fullNavDist,
-                fullNavText, fullNavSub, step, dist, sub);
+                fullNavText, fullNavSub, fullThenRow, fullThenArrow,
+                fullThenText, NavLogic.arrowFor(step), dist, street,
+                sub, thenStep);
+        paintNavBars();
         maybeSpeakTurn(step);
+    }
+
+    private void setCurrentRoadOnMaps(String road) {
+        if (tripMap != null) tripMap.setCurrentRoad(road);
+        if (fullMap != null) fullMap.setCurrentRoad(road);
+        if (pipMap != null) pipMap.setCurrentRoad(road);
     }
 
     private void paintNavBanner(LinearLayout banner, ArrowView arrow,
                                 TextView distV, TextView textV,
-                                TextView subV, RouteLogic.Step step,
-                                String dist, String sub) {
+                                TextView subV, LinearLayout thenRow,
+                                ArrowView thenArrow, TextView thenText,
+                                NavLogic.Arrow arrowKind, String dist,
+                                String street, String sub,
+                                RouteLogic.Step thenStep) {
         if (banner == null) return;
         banner.setVisibility(View.VISIBLE);
-        if (arrow != null) {
-            arrow.setArrow(NavLogic.arrowFor(step), Color.WHITE);
-        }
+        if (arrow != null) arrow.setArrow(arrowKind, Color.WHITE);
         if (distV != null) distV.setText(dist);
-        if (textV != null) textV.setText(NavLogic.instruction(step));
+        if (textV != null) textV.setText(street);
         if (subV != null) subV.setText(sub);
+        if (thenRow != null) {
+            if (thenStep == null) {
+                thenRow.setVisibility(View.GONE);
+            } else {
+                thenRow.setVisibility(View.VISIBLE);
+                if (thenArrow != null) {
+                    thenArrow.setArrow(NavLogic.arrowFor(thenStep),
+                            Color.WHITE);
+                }
+                if (thenText != null) {
+                    thenText.setText(NavLogic.instruction(thenStep));
+                }
+            }
+        }
     }
 
     private void showStepsList() {
@@ -2027,16 +2359,19 @@ public class MainActivity extends Activity {
         if (!Double.isNaN(st.userLat)) {
             navUserLat = st.userLat; navUserLon = st.userLon;
             if (tripMap != null && currentTab == 1) {
+                tripMap.setAccuracy(st.accuracyM);
                 tripMap.setBearing(st.bearingDeg, st.speedMps);
                 tripMap.setUserLocation(st.userLat, st.userLon);
                 if (tripMapFollow) tripMap.fitTrip();
             }
             if (fullMap != null) {
+                fullMap.setAccuracy(st.accuracyM);
                 fullMap.setBearing(st.bearingDeg, st.speedMps);
                 fullMap.setUserLocation(st.userLat, st.userLon);
                 if (fullFollow) fullMap.fitTrip();
             }
             if (pipMap != null) {
+                pipMap.setAccuracy(st.accuracyM);
                 pipMap.setBearing(st.bearingDeg, st.speedMps);
                 pipMap.setUserLocation(st.userLat, st.userLon);
                 pipMap.fitTrip();
@@ -2123,7 +2458,7 @@ public class MainActivity extends Activity {
     private PictureInPictureParams pipParams() {
         PictureInPictureParams.Builder b =
                 new PictureInPictureParams.Builder()
-                        .setAspectRatio(new Rational(16, 10));
+                        .setAspectRatio(new Rational(1, 1));
         View src = fullMap != null ? fullMap : tripMap;
         if (src != null && src.getWidth() > 0) {
             Rect r = new Rect();
@@ -2213,26 +2548,64 @@ public class MainActivity extends Activity {
                     ViewGroup.LayoutParams.MATCH_PARENT));
             pipMap.setCompact(true);
             seedMap(pipMap);
-            // Slim navigation banner: next turn prominent on
-            // line 1, destination on line 2, never more.
-            pipOverlay = label("", 13, true, Color.WHITE);
-            pipOverlay.setBackground(rounded(0xE67C3AED, 12));
-            pipOverlay.setPadding(dp(9), dp(5), dp(9), dp(5));
-            pipOverlay.setMaxLines(2);
-            pipOverlay.setEllipsize(TextUtils.TruncateAt.END);
-            pipOverlay.setLineSpacing(0, 1.05f);
+            pipMap.setOverlayInsets(56, 44);
+            // Compact navigation banner: arrow + distance +
+            // street, same violet language as full-screen.
+            LinearLayout pipBanner = new LinearLayout(this);
+            pipBanner.setOrientation(LinearLayout.HORIZONTAL);
+            pipBanner.setGravity(Gravity.CENTER_VERTICAL);
+            pipBanner.setBackground(rounded(0xF27C3AED, 14));
+            pipBanner.setPadding(dp(9), dp(6), dp(10), dp(6));
+            pipArrow = new ArrowView(this);
+            pipBanner.addView(pipArrow, new LinearLayout.LayoutParams(
+                    dp(34), dp(34)));
+            LinearLayout pipTexts = new LinearLayout(this);
+            pipTexts.setOrientation(LinearLayout.VERTICAL);
+            pipTexts.setPadding(dp(7), 0, 0, 0);
+            pipDist = label("", 17, true, Color.WHITE);
+            pipDist.setMaxLines(1);
+            pipStreet = label("", 12, true, 0xFFE9E4FF);
+            pipStreet.setMaxLines(1);
+            pipStreet.setEllipsize(TextUtils.TruncateAt.END);
+            pipTexts.addView(pipDist);
+            pipTexts.addView(pipStreet);
+            pipBanner.addView(pipTexts, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             FrameLayout.LayoutParams olp = new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT);
             olp.gravity = Gravity.TOP | Gravity.START;
             olp.setMargins(dp(6), dp(6), dp(6), 0);
-            root.addView(pipOverlay, olp);
+            root.addView(pipBanner, olp);
+            pipOverlay = pipDist; // legacy non-null marker
+            // Compact bottom bar: ETA + distance/arrival.
+            LinearLayout pipBar = new LinearLayout(this);
+            pipBar.setOrientation(LinearLayout.HORIZONTAL);
+            pipBar.setGravity(Gravity.CENTER_VERTICAL);
+            pipBar.setBackgroundColor(dark ? 0xF21C1C1E : 0xF2FFFFFF);
+            pipBar.setPadding(dp(10), dp(5), dp(10), dp(6));
+            pipBottomEta = label("--", 17, true, 0xFF7C3AED);
+            pipBar.addView(pipBottomEta);
+            pipBottomSub = label("", 12, false, cInkSoft);
+            pipBottomSub.setPadding(dp(8), 0, 0, 0);
+            pipBottomSub.setMaxLines(1);
+            pipBottomSub.setEllipsize(TextUtils.TruncateAt.END);
+            pipBar.addView(pipBottomSub, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            FrameLayout.LayoutParams pbLp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            pbLp.gravity = Gravity.BOTTOM;
+            root.addView(pipBar, pbLp);
             setContentView(root);
             paintPipOverlay();
             if (pipMap != null) pipMap.fitTrip();
         } else {
             pipMap = null;
             pipOverlay = null;
+            pipArrow = null;
+            pipDist = pipStreet = null;
+            pipBottomEta = pipBottomSub = null;
             buildShell();
             showTab(TripState.get().active ? 1 : currentTab);
             updatePipParams();
@@ -2240,50 +2613,48 @@ public class MainActivity extends Activity {
     }
 
     private void paintPipOverlay() {
-        if (pipOverlay == null) return;
+        if (pipDist == null) return;
         TripState st = TripState.get();
         if (!st.active) {
-            pipOverlay.setText("No trip running");
+            pipDist.setText("No trip");
+            if (pipStreet != null) pipStreet.setText("");
+            paintNavBars();
             return;
         }
-        String dest = st.placeName
-                + (st.distanceM >= 0
-                        ? " \u00B7 " + Geo.formatDistance(st.distanceM)
-                        : "");
-        String line1 = null, line2 = dest;
         if (navState != null && currentRoute != null
                 && navState.stepIndex >= 0
                 && navState.stepIndex < currentRoute.steps.size()) {
             RouteLogic.Step step =
                     currentRoute.steps.get(navState.stepIndex);
-            StringBuilder sb = new StringBuilder();
-            if (navState.arrived) {
-                sb.append("Arriving \u00B7 ");
-            } else if (navState.distanceToTurnM >= 30) {
-                sb.append(Geo.formatDistance(
-                        navState.distanceToTurnM)).append(" \u00B7 ");
-            } else {
-                sb.append("Now \u00B7 ");
+            if (pipArrow != null) {
+                pipArrow.setArrow(NavLogic.arrowFor(step), Color.WHITE);
             }
-            sb.append(NavLogic.instruction(step));
-            line1 = sb.toString();
-            if (navState.offRouteM
-                    > NavLogic.OffRouteDetector.THRESHOLD_M) {
-                line2 = dest + " \u00B7 Off route";
+            pipDist.setText(navState.arrived ? "Arriving"
+                    : navState.distanceToTurnM < 30 ? "Now"
+                    : Geo.formatDistance(navState.distanceToTurnM));
+            if (pipStreet != null) {
+                String street = step.name.isEmpty()
+                        ? NavLogic.instruction(step) : step.name;
+                if (navState.offRouteM
+                        > NavLogic.OffRouteDetector.THRESHOLD_M) {
+                    street += " \u00B7 Off route";
+                }
+                pipStreet.setText(street);
+            }
+        } else {
+            if (pipArrow != null) {
+                pipArrow.setArrow(NavLogic.Arrow.STRAIGHT,
+                        Color.WHITE);
+            }
+            pipDist.setText(st.distanceM < 0 ? "--"
+                    : Geo.formatDistance(st.distanceM));
+            if (pipStreet != null) {
+                pipStreet.setText("Head to " + st.placeName
+                        + (routeKnown && !roadRoute
+                                ? " \u00B7 offline guide" : ""));
             }
         }
-        if (line1 == null) {
-            line1 = dest;
-            line2 = routeKnown && !roadRoute
-                    ? "Straight guide (offline)"
-                    : "Finding a road route\u2026";
-        }
-        SpannableString text = new SpannableString(
-                line1 + "\n" + line2);
-        text.setSpan(new RelativeSizeSpan(0.82f),
-                line1.length() + 1, text.length(),
-                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        pipOverlay.setText(text);
+        paintNavBars();
     }
 
     private void batteryCard(LinearLayout page) {

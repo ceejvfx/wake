@@ -122,6 +122,12 @@ public class MapView extends View {
     private double knownBearingCached = Double.NaN;
     private long knownBearingAt;
     private boolean hasDest, hasUser;
+    // Nav UI: GPS accuracy halo, current-road chip, compass
+    // north-up override, overlay insets (banner / bottom bar).
+    private float accuracyM = -1;
+    private String currentRoad = "";
+    private boolean northUpOverride;
+    private float insetTopDp, insetBottomDp;
     private double destLat, destLon, userLat, userLon;
     private Runnable tapListener, panListener;
     private float downX, downY;
@@ -230,10 +236,71 @@ public class MapView extends View {
         postInvalidateOnAnimation();
     }
 
-    // +/- zoom buttons, bottom-left above the attribution.
+    public void setAccuracy(float m) { accuracyM = m; invalidate(); }
+
+    public void setCurrentRoad(String road) {
+        String r = road == null ? "" : road.trim();
+        if (!r.equals(currentRoad)) { currentRoad = r; invalidate(); }
+    }
+
+    /** Space taken by banner (top) and bottom bar, in dp. */
+    public void setOverlayInsets(float topDp, float bottomDp) {
+        insetTopDp = topDp; insetBottomDp = bottomDp;
+        fitTrip();
+    }
+
+    public boolean northUpOverride() { return northUpOverride; }
+
+    // Compass button, right side under the banner. Tap toggles
+    // north-up override; tap again resumes heading-up.
+    private RectF compassRect() {
+        float s = 44 * dp;
+        float top = (insetTopDp + 12) * dp;
+        return new RectF(getWidth() - s - 12 * dp, top,
+                getWidth() - 12 * dp, top + s);
+    }
+
+    private void drawCompass(Canvas c) {
+        RectF r = compassRect();
+        float cx = r.centerX(), cy = r.centerY();
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(dark ? 0xE62C2C2E : 0xE6FFFFFF);
+        c.drawCircle(cx, cy, r.width() / 2f, paint);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(1.2f * dp);
+        paint.setColor(dark ? 0xFF48484A : 0xFFD8D2E8);
+        c.drawCircle(cx, cy, r.width() / 2f, paint);
+        paint.setStyle(Paint.Style.FILL);
+        c.save();
+        c.rotate((float) -shownBearing, cx, cy);
+        Path north = new Path();
+        north.moveTo(cx, cy - 15 * dp);
+        north.lineTo(cx + 6 * dp, cy + 2 * dp);
+        north.lineTo(cx - 6 * dp, cy + 2 * dp);
+        north.close();
+        paint.setColor(0xFFE5484D);
+        c.drawPath(north, paint);
+        Path south = new Path();
+        south.moveTo(cx, cy + 15 * dp);
+        south.lineTo(cx + 6 * dp, cy - 2 * dp);
+        south.lineTo(cx - 6 * dp, cy - 2 * dp);
+        south.close();
+        paint.setColor(dark ? 0xFFAEAEB2 : 0xFF8E8E93);
+        c.drawPath(south, paint);
+        c.restore();
+        paint.setTextSize(9 * dp);
+        paint.setFakeBoldText(true);
+        paint.setColor(dark ? Color.WHITE : 0xFF333333);
+        String n = "N";
+        c.drawText(n, cx - paint.measureText(n) / 2f,
+                cy - r.width() / 2f + 11 * dp, paint);
+        paint.setFakeBoldText(false);
+    }
+
+    // +/- zoom buttons, bottom-left above the bottom bar.
     private RectF zoomBtnRect(boolean plus) {
         float s = 40 * dp, m = 12 * dp;
-        float bottom = getHeight() - 48 * dp;
+        float bottom = getHeight() - (48 + insetBottomDp) * dp;
         float top = plus ? bottom - 2 * s - 8 * dp : bottom - s;
         return new RectF(m, top, m + s, top + s);
     }
@@ -315,8 +382,8 @@ public class MapView extends View {
     }
 
     private boolean navActive() {
-        navActiveCached = navMode && tripMode && hasUser
-                && autoCamera
+        navActiveCached = navMode && !northUpOverride && tripMode
+                && hasUser && autoCamera
                 && !Double.isNaN(knownBearing())
                 && (speedMps >= 1.2
                     || System.currentTimeMillis() - lastMovingAt
@@ -329,7 +396,7 @@ public class MapView extends View {
     private float anchorX() { return getWidth() / 2f; }
     private float anchorY() {
         return navActiveCached
-                ? getHeight() * (compact ? 0.64f : 0.68f)
+                ? getHeight() * (compact ? 0.58f : 0.62f)
                 : getHeight() / 2f;
     }
     public void setRadiusM(double m) { radiusM = m; invalidate(); }
@@ -599,8 +666,10 @@ public class MapView extends View {
         }
         targetZoomF = -1;
         double padX = compact ? 14 * dp : 44 * dp;
-        double padTop = compact ? 52 * dp : 118 * dp;
-        double padBot = compact ? 16 * dp : 44 * dp;
+        double padTop = compact ? 64 * dp
+                : Math.max(44 * dp, (insetTopDp + 16) * dp);
+        double padBot = compact ? 52 * dp
+                : Math.max(44 * dp, (insetBottomDp + 16) * dp);
         double[] cam = Geo.fitCamera(userLat, userLon, destLat,
                 destLon, hasUser, hasDest, radiusM, getWidth(),
                 getHeight(), padX, padTop, padBot, compact);
@@ -631,7 +700,8 @@ public class MapView extends View {
                 : Math.min(0.1, (now - lastFrameAt) / 1000.0);
         lastFrameAt = now;
         navActive();
-        double target = (navMode && tripMode && autoCamera)
+        double target = (navMode && !northUpOverride && tripMode
+                && autoCamera)
                 ? Geo.navTargetBearing(knownBearing(), speedMps,
                         now - lastMovingAt)
                 : 0;
@@ -738,7 +808,10 @@ public class MapView extends View {
         if (tripMode) drawTripOverlay(c);
         c.restore();
 
-        if (!compact) drawZoomButtons(c);
+        if (!compact) {
+            drawZoomButtons(c);
+            if (tripMode) drawCompass(c);
+        }
 
         // attribution (required by OpenStreetMap); tiny single
         // line in the PiP window
@@ -752,10 +825,11 @@ public class MapView extends View {
         paint.setTextSize((compact ? 7.5f : 10f) * dp);
         float tw = paint.measureText(attr);
         float ah = (compact ? 13f : 18f) * dp;
+        float abot = h - insetBottomDp * dp;
         paint.setColor(dark ? 0xB3000000 : 0xB3FFFFFF);
-        c.drawRect(w - tw - 10 * dp, h - ah, w, h, paint);
+        c.drawRect(w - tw - 10 * dp, abot - ah, w, abot, paint);
         paint.setColor(dark ? Color.WHITE : 0xFF333333);
-        c.drawText(attr, w - tw - 5 * dp, h - ah * 0.28f, paint);
+        c.drawText(attr, w - tw - 5 * dp, abot - ah * 0.28f, paint);
     }
 
     /**
@@ -880,12 +954,44 @@ public class MapView extends View {
                     float y = projY(route.lats[k]);
                     if (k == 0) path.moveTo(x, y); else path.lineTo(x, y);
                 }
+                // Traveled portion (behind the rider) dimmed,
+                // from the full route up to the join point.
+                RouteLogic.Route full = sharedRoute;
+                if (full != null && full.points() > 1
+                        && RouteLogic.usableFor(full, userLat,
+                                userLon, destLat, destLon)) {
+                    double[] near = NavLogic.nearestPointOnRoute(
+                            full, userLat, userLon);
+                    int seg = (int) near[4];
+                    if (seg >= 0 && near[1] > 30) {
+                        Path done = new Path();
+                        for (int k = 0; k <= seg; k++) {
+                            float x = projX(full.lons[k]);
+                            float y = projY(full.lats[k]);
+                            if (k == 0) done.moveTo(x, y);
+                            else done.lineTo(x, y);
+                        }
+                        done.lineTo(projX(near[3]), projY(near[2]));
+                        paint.setPathEffect(null);
+                        paint.setStrokeWidth((compact ? 7 : 10) * dp);
+                        paint.setColor(0xB3FFFFFF);
+                        c.drawPath(done, paint);
+                        paint.setStrokeWidth((compact ? 4.5f : 6.5f) * dp);
+                        paint.setColor(dark ? 0xFF6E6E73 : 0xFFB9B3CC);
+                        c.drawPath(done, paint);
+                    }
+                }
+                // Thick route ahead: white casing + violet core,
+                // readable at a glance like a game minimap.
                 paint.setPathEffect(null);
-                paint.setStrokeWidth((compact ? 5 : 7) * dp);
-                paint.setColor(0xCCFFFFFF);
+                paint.setStrokeWidth((compact ? 9 : 13) * dp);
+                paint.setColor(0xE6FFFFFF);
                 c.drawPath(path, paint);
-                paint.setStrokeWidth((compact ? 3 : 4) * dp);
+                paint.setStrokeWidth((compact ? 6 : 9) * dp);
                 paint.setColor(0xFF7C3AED);
+                c.drawPath(path, paint);
+                paint.setStrokeWidth((compact ? 2 : 3) * dp);
+                paint.setColor(0xFFA78BFA);
                 c.drawPath(path, paint);
                 // Faint dotted grey connectors where the rider /
                 // stop sit off the road line: clearly NOT part
@@ -919,9 +1025,26 @@ public class MapView extends View {
         }
         if (hasUser) {
             float ux = projX(userLon), uy = projY(userLat);
-            float us = compact ? 0.7f : 1f;
-            paint.setColor(0x33007AFF);
-            c.drawCircle(ux, uy, 18 * dp * us, paint);
+            float us = compact ? 0.75f : 1f;
+            // Accuracy halo, sized from real GPS accuracy.
+            double mppU = Geo.metersPerPixelF(userLat, zoomF);
+            float halo = accuracyM > 0
+                    ? (float) Math.max(20 * dp * us, Math.min(
+                            72 * dp * us, accuracyM / mppU))
+                    : 20 * dp * us;
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(0x26007AFF);
+            c.drawCircle(ux, uy, halo, paint);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(1.2f * dp);
+            paint.setColor(0x40007AFF);
+            c.drawCircle(ux, uy, halo, paint);
+            paint.setStyle(Paint.Style.FILL);
+            // White ring puck under the arrow.
+            paint.setColor(0x40000000);
+            c.drawCircle(ux, uy + 2 * dp * us, 17 * dp * us, paint);
+            paint.setColor(Color.WHITE);
+            c.drawCircle(ux, uy, 17 * dp * us, paint);
             if (navActiveCached || Math.abs(shownBearing) > 0.01) {
                 // Navigation arrow, always pointing up-screen
                 // (the direction of travel, heading-up).
@@ -929,7 +1052,7 @@ public class MapView extends View {
                 if (Math.abs(shownBearing) > 0.01) {
                     c.rotate((float) shownBearing, ux, uy);
                 }
-                float a = 13 * dp * us;
+                float a = 14.5f * dp * us;
                 Path arrow = new Path();
                 arrow.moveTo(ux, uy - a);
                 arrow.lineTo(ux + a * 0.72f, uy + a * 0.85f);
@@ -947,10 +1070,34 @@ public class MapView extends View {
                 c.drawPath(arrow, paint);
                 c.restore();
             } else {
-                paint.setColor(Color.WHITE);
-                c.drawCircle(ux, uy, 9 * dp * us, paint);
                 paint.setColor(0xFF007AFF);
-                c.drawCircle(ux, uy, 6.5f * dp * us, paint);
+                c.drawCircle(ux, uy, 10 * dp * us, paint);
+                paint.setColor(Color.WHITE);
+                c.drawCircle(ux, uy, 4 * dp * us, paint);
+            }
+            // Current road name chip under the puck.
+            if (!currentRoad.isEmpty()) {
+                c.save();
+                if (Math.abs(shownBearing) > 0.01) {
+                    c.rotate((float) shownBearing, ux, uy);
+                }
+                String road = currentRoad.length() > 26
+                        ? currentRoad.substring(0, 25) + "\u2026"
+                        : currentRoad;
+                paint.setTextSize((compact ? 10.5f : 13f) * dp);
+                paint.setFakeBoldText(true);
+                float tw = paint.measureText(road);
+                float padX = 9 * dp * us, chipH = 24 * dp * us;
+                float chipTop = uy + 21 * dp * us;
+                RectF chip = new RectF(ux - tw / 2f - padX, chipTop,
+                        ux + tw / 2f + padX, chipTop + chipH);
+                paint.setColor(0xE67C3AED);
+                c.drawRoundRect(chip, chipH / 2f, chipH / 2f, paint);
+                paint.setColor(Color.WHITE);
+                c.drawText(road, ux - tw / 2f,
+                        chipTop + chipH * 0.68f, paint);
+                paint.setFakeBoldText(false);
+                c.restore();
             }
         }
     }
@@ -1193,7 +1340,15 @@ public class MapView extends View {
                 if (!moved
                         && System.currentTimeMillis() - downAt < 350) {
                     float ux = e.getX(), uy = e.getY();
-                    if (!compact
+                    if (!compact && tripMode
+                            && compassRect().contains(ux, uy)) {
+                        northUpOverride = !northUpOverride;
+                        if (!northUpOverride) {
+                            targetZoomF = -1;
+                        }
+                        if (autoCamera) applyCamera();
+                        invalidate();
+                    } else if (!compact
                             && zoomBtnRect(true).contains(ux, uy)) {
                         notifyPan();
                         animateZoomTo(Math.floor(zoomF) + 1,

@@ -648,6 +648,22 @@ public class TestWake {
                 && Geo.navZoom(20, -1, 200) >= 16.8
                 && Geo.navZoom(30, -1, 9000) >= 14.8);
 
+        // --- v0.15: nav UI helpers ---
+        check("eta label: minutes/hours/unknown",
+                NavLogic.etaMinutesLabel(12 * 60).equals("12 min")
+                && NavLogic.etaMinutesLabel(65 * 60).equals("1 h 5 min")
+                && NavLogic.etaMinutesLabel(-1).equals("--")
+                && NavLogic.etaMinutesLabel(20).equals("1 min"));
+        java.util.List<RouteLogic.Step> navSteps = java.util.Arrays.asList(
+                new RouteLogic.Step("depart", "", "Quezon Avenue", 500, 60, 14.6, 121.0, 0),
+                new RouteLogic.Step("turn", "left", "Espana Boulevard", 800, 90, 14.61, 121.0, 0),
+                new RouteLogic.Step("arrive", "", "", 0, 0, 14.62, 121.0, 0));
+        check("current road: entered step, then index",
+                NavLogic.currentRoad(navSteps, 1).equals("Quezon Avenue")
+                && NavLogic.currentRoad(navSteps, 2).equals("Espana Boulevard")
+                && NavLogic.thenIndex(navSteps, 1) == 2
+                && NavLogic.thenIndex(navSteps, 2) == -1);
+
         System.out.println("\n" + passed + " passed, " + failed + " failed");
         if (failed > 0) System.exit(1);
     }

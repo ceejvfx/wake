@@ -292,6 +292,38 @@ public final class NavLogic {
         }
     }
 
+    /** Road the rider is on now (name of the step already entered). */
+    public static String currentRoad(List<RouteLogic.Step> steps,
+                                     int nextIndex) {
+        if (steps == null || steps.isEmpty()) return "";
+        int i = Math.max(0, Math.min(nextIndex - 1, steps.size() - 1));
+        if (nextIndex <= 0) i = 0;
+        String n = steps.get(i).name;
+        if (n != null && !n.isEmpty()) return n;
+        if (nextIndex >= 0 && nextIndex < steps.size()) {
+            n = steps.get(nextIndex).name;
+            if (n != null) return n;
+        }
+        return "";
+    }
+
+    /** Index of the maneuver after the next one, or -1. */
+    public static int thenIndex(List<RouteLogic.Step> steps,
+                                int nextIndex) {
+        if (steps == null || nextIndex < 0
+                || nextIndex + 1 >= steps.size()) return -1;
+        return nextIndex + 1;
+    }
+
+    /** Big bottom-bar ETA: "12 min", "1 h 5 min", "--". */
+    public static String etaMinutesLabel(double seconds) {
+        if (seconds < 0) return "--";
+        long min = Math.max(1, Math.round(seconds / 60.0));
+        if (min < 60) return min + " min";
+        long h = min / 60, m = min % 60;
+        return h + " h" + (m > 0 ? " " + m + " min" : "");
+    }
+
     private static String sideWord(String modifier) {
         if (modifier == null || modifier.isEmpty()) return "straight";
         return modifier;
