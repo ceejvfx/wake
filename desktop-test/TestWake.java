@@ -9,7 +9,7 @@ import java.util.Set;
 import com.cjd.ziijhaywake.RouteLogic;
 import com.cjd.ziijhaywake.TripLogic;
 
-/** Desktop tests for ZiiJHayWake's pure location math. */
+/** Desktop tests for Wake by CJVFX's pure location math. */
 public class TestWake {
     static int passed = 0, failed = 0;
 

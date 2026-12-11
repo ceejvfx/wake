@@ -3,7 +3,7 @@ package com.cjd.ziijhaywake;
 import java.util.Locale;
 
 /**
- * Pure trip decisions for ZiiJHayWake v0.5: progress, speed/ETA
+ * Pure trip decisions for Wake by CJVFX v0.5: progress, speed/ETA
  * display, share text, history estimate, missed-stop rescue and
  * auto-start ride detection. No Android dependencies, so the
  * desktop tests exercise exactly this code.
@@ -52,7 +52,7 @@ public final class TripLogic {
                                    double userLat, double userLon,
                                    String timeLabel) {
         StringBuilder sb = new StringBuilder();
-        sb.append("ZiiJHayWake trip update");
+        sb.append("Wake by CJVFX trip update");
         if (timeLabel != null && !timeLabel.isEmpty()) {
             sb.append(" (").append(timeLabel).append(")");
         }

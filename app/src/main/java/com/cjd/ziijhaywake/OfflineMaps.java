@@ -26,8 +26,8 @@ import java.util.Set;
 public final class OfflineMaps {
 
     public static final String USER_AGENT =
-            "ZiiJHayWake/0.8 (Android; commuter wake alarm; "
-            + "+https://github.com/ziijhayvfx/ziijhaywake)";
+            "Wake-by-CJVFX/0.9 (Android; commuter wake alarm; "
+            + "+https://github.com/ceejvfx/wake)";
 
     /** Pseudo-place id for "around my current area". */
     public static final long CURRENT_AREA_ID = -1;

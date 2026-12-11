@@ -445,7 +445,7 @@ public class TripService extends Service implements LocationListener {
                         | PendingIntent.FLAG_IMMUTABLE);
         return new Notification.Builder(this, CH_TRIP)
                 .setSmallIcon(R.drawable.ic_tab_places)
-                .setContentTitle("ZiiJHayWake trip")
+                .setContentTitle("Wake by CJVFX")
                 .setContentText(text)
                 .setContentIntent(openAppIntent())
                 .setOngoing(true)

@@ -2,7 +2,7 @@ package com.cjd.ziijhaywake;
 
 import java.util.Locale;
 
-/** Pure location math for ZiiJHayWake. No Android dependencies,
+/** Pure location math for Wake by CJVFX. No Android dependencies,
  *  so the desktop tests exercise exactly this code. */
 public final class Geo {
 

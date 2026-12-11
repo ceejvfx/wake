@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- KTaskZJ "Sky" theme colors, set by the light/dark themes.
-         Same identity as its sister app, ZiiJhayHatch. -->
+         Same identity as its sister app, Hatch by CJVFX. -->
     <attr name="appBg" format="color" />
     <attr name="appSurface" format="color" />
     <attr name="appInk" format="color" />

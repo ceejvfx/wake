@@ -8,7 +8,7 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Pure road-route logic for ZiiJHayWake v0.6: OSRM response
+ * Pure road-route logic for Wake by CJVFX v0.6: OSRM response
  * parsing, refresh throttling and the on-device route cache
  * format. No Android dependencies, so the desktop tests exercise
  * exactly this code. The network fetch itself lives in MapView.

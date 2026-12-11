@@ -61,7 +61,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * ZiiJHayWake: "Wake up at your stop." Save your stop once, start
+ * Wake by CJVFX: "Wake up at your stop." Save your stop once, start
  * a trip, sleep — the phone watches GPS in the background and
  * wakes you inside your chosen radius. English, worldwide,
  * lightweight, no Google Play services needed.
@@ -137,6 +137,50 @@ public class MainActivity extends Activity {
         showTab(TripState.get().active ? 1 : 0);
         if (!store.onboarded()) showOnboarding();
         handleAutostartExtra(getIntent());
+        // Family update pattern: a quiet daily check, then the
+        // one-popup-per-version offer.
+        UpdateChecker.maybeCheck(this, () -> runOnUiThread(() -> {
+            Catalogue.Entry e = UpdateChecker.pendingUpdate(this);
+            if (e != null && !UpdateChecker.popupShown(this, e.versionCode)) {
+                UpdateChecker.markPopupShown(this, e.versionCode);
+                showUpdateDialog(e);
+            }
+        }));
+    }
+
+    private void showUpdateDialog(final Catalogue.Entry entry) {
+        new AlertDialog.Builder(this)
+                .setTitle("Update found \u2014 Wake by CJVFX "
+                        + entry.versionName)
+                .setMessage(entry.whatsNew == null
+                        || entry.whatsNew.isEmpty()
+                        ? "A newer Wake by CJVFX is ready."
+                        : entry.whatsNew)
+                .setPositiveButton("Update now", (d, w) -> {
+                    toast("Downloading\u2026");
+                    UpdateChecker.downloadAndInstall(this, entry,
+                            msg -> toast(msg));
+                })
+                .setNegativeButton("Later", null)
+                .setNeutralButton("Skip this version", (d, w) ->
+                        UpdateChecker.skip(this, entry.versionCode))
+                .show();
+    }
+
+    private void checkForUpdates() {
+        toast("Checking\u2026");
+        UpdateChecker.checkNow(this, (result, entry) ->
+                runOnUiThread(() -> {
+                    if (result == 0 && entry != null) {
+                        showUpdateDialog(entry);
+                    } else if (result == 1) {
+                        toast("Wake by CJVFX is up to date.");
+                    } else {
+                        toast("The check could not finish \u2014 "
+                                + "no connection, or the catalogue "
+                                + "could not be read.");
+                    }
+                }));
     }
 
     @Override
@@ -349,7 +393,7 @@ public class MainActivity extends Activity {
         TextView body = label(
                 "1. Save your stop once \u2014 your school, home, or office.\n"
                 + "2. Start a trip before you ride, then sleep.\n"
-                + "3. ZiiJHayWake watches GPS quietly and wakes you "
+                + "3. Wake by CJVFX watches GPS quietly and wakes you "
                 + "when you are close.\n\n"
                 + "It works offline and saves battery by checking "
                 + "GPS rarely when you are far, often when near.",
@@ -415,7 +459,7 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------------ places
 
     private void buildPlaces(LinearLayout page) {
-        header(page, "ZiiJHayWake", "Wake up at your stop");
+        header(page, "Wake by CJVFX", "Wake up at your stop");
         LinearLayout hero = card(page);
         mascot = new MiniMascotView(this);
         mascot.setMood(TripState.get().active
@@ -1397,7 +1441,7 @@ public class MainActivity extends Activity {
         Intent send = new Intent(Intent.ACTION_SEND);
         send.setType("text/plain");
         send.putExtra(Intent.EXTRA_SUBJECT,
-                "My ZiiJHayWake trip to " + st.placeName);
+                "My Wake trip to " + st.placeName);
         send.putExtra(Intent.EXTRA_TEXT, text);
         startActivity(Intent.createChooser(send, "Share trip snapshot"));
     }
@@ -1984,9 +2028,9 @@ public class MainActivity extends Activity {
                 : "Battery: one tap needed", 16, true,
                 exempt ? cGood : cInk));
         TextView s = label(exempt
-                ? "Android will not put ZiiJHayWake to sleep mid-trip."
+                ? "Android will not put Wake by CJVFX to sleep mid-trip."
                 : "Some phones kill background apps to save battery. "
-                + "Allow ZiiJHayWake to run unrestricted so your "
+                + "Allow Wake by CJVFX to run unrestricted so your "
                 + "wake-up is never missed.", 14, false, cInkSoft);
         s.setPadding(0, dp(4), 0, 0);
         c.addView(s);
@@ -2096,7 +2140,7 @@ public class MainActivity extends Activity {
         // Wake alert type: Vibration / Sound / Both
         LinearLayout alertCard = card(page);
         alertCard.addView(label("Wake alert", 17, true, cInk));
-        TextView alertSub = label("How ZiiJHayWake wakes you at your stop.",
+        TextView alertSub = label("How Wake by CJVFX wakes you at your stop.",
                 14, false, cInkSoft);
         alertSub.setPadding(0, dp(3), 0, dp(10));
         alertCard.addView(alertSub);
@@ -2207,7 +2251,7 @@ public class MainActivity extends Activity {
                 showTab(3);
             });
             TextView customNote = label("If the file is deleted or "
-                    + "moved, ZiiJHayWake falls back to the chime "
+                    + "moved, Wake by CJVFX falls back to the chime "
                     + "so you are never left silent.",
                     13, false, cInkSoft);
             customNote.setPadding(0, dp(8), 0, 0);
@@ -2408,8 +2452,8 @@ public class MainActivity extends Activity {
         LinearLayout about = card(page);
         about.addView(label("About", 17, true, cInk));
         TextView aboutText = label(
-                "ZiiJHayWake v0.8\nWake up at your stop.\n\n"
-                + "Made by Carl Justine Dagohoy / ZiiJHayy\n\n"
+                "Wake by CJVFX v0.9\nWake up at your stop.\n\n"
+                + "Made by Carl Justine Dagohoy / CJVFX\n\n"
                 + "Map data \u00A9 OpenStreetMap contributors; "
                 + "road routes by OSRM when online, cached for "
                 + "offline reuse. Offline maps download tiles "
@@ -2421,6 +2465,8 @@ public class MainActivity extends Activity {
         about.addView(aboutText);
         TextView guide = softButton(about, "How it works");
         guide.setOnClickListener(v -> showOnboardingAgain());
+        TextView checkUpdates = softButton(about, "Check for updates");
+        checkUpdates.setOnClickListener(v -> checkForUpdates());
     }
 
     private TextView smallButton(LinearLayout row, String text) {

@@ -114,7 +114,7 @@ public class WatchService extends Service implements LocationListener {
                 + ". Uses extra battery.";
         return new Notification.Builder(this, CH_WATCH)
                 .setSmallIcon(R.drawable.ic_tab_trip)
-                .setContentTitle("ZiiJHayWake auto-start is on")
+                .setContentTitle("Wake by CJVFX auto-start is on")
                 .setContentText(text)
                 .setContentIntent(openPi)
                 .setOngoing(true)
@@ -170,7 +170,7 @@ public class WatchService extends Service implements LocationListener {
                         + "We will wake you near " + place.name
                         + ". Not this trip? Cancel it.")
                 .setStyle(new Notification.BigTextStyle().bigText(
-                        "You seem to be riding, so ZiiJHayWake started "
+                        "You seem to be riding, so Wake by CJVFX started "
                         + "a trip to your last place, " + place.name
                         + ", and will wake you near it. "
                         + "Not this trip? Cancel it."))

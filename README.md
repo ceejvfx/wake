@@ -1,22 +1,22 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/ziijhayvfx/ziijhaywake/main/banner.png" alt="ZiiJHayWake — Wake up at your stop" width="100%">
+  <img src="https://raw.githubusercontent.com/ziijhayvfx/ziijhaywake/main/banner.png" alt="Wake by CJVFX — Wake up at your stop" width="100%">
 </p>
 
-<h1 align="center">ZiiJHayWake</h1>
+<h1 align="center">Wake by CJVFX</h1>
 
 <p align="center"><b>Wake up at your stop.</b></p>
 
-Save your stop once, start a trip, and sleep. ZiiJHayWake watches
+Save your stop once, start a trip, and sleep. Wake by CJVFX watches
 GPS quietly in the background and wakes you when you are close —
 perfect for jeepney, bus, and train rides, and for anyone who has
 ever slept past their stop.
 
 ## Download
 
-**[Download ZiiJHayWake.apk](https://github.com/ziijhayvfx/ziijhay-apps/releases/download/wake-v0.8/ZiiJHayWake.apk)** · v0.8 · Android 8.0+
+**[Download Wake.apk](https://github.com/ziijhayvfx/ziijhay-apps/releases/download/wake-v0.9/Wake.apk)** · v0.9 · Android 8.0+
 
-Or get it free in the **ZiiJhay Hub** — the home of every ZiiJHayy
-app: https://github.com/ziijhayvfx/ziijhay-apps
+Or get it free in the **CJ Hub** — the home of every CJVFX
+app: https://github.com/ceejvfx/ceejvfx-apps
 
 Lightweight, English, made for everyone — no root needed, works
 on low-end phones.
@@ -82,7 +82,7 @@ on low-end phones.
    good default.
 2. **Start a trip** to that place before you ride (or use the
    Quick Settings tile).
-3. **Sleep.** ZiiJHayWake checks your GPS in the background —
+3. **Sleep.** Wake by CJVFX checks your GPS in the background —
    rarely while you are far away, more often as you get close,
    to save battery.
 4. **Wake up at your stop.** Inside your wake radius, the
@@ -104,9 +104,9 @@ on low-end phones.
 
 ## About
 
-ZiiJHayWake is part of the ZiiJHayy app family — lightweight,
+Wake by CJVFX is part of the CJVFX app family — lightweight,
 English, Android 8.0+, built for everyone, root or no root.
-Find the whole family in the ZiiJhay Hub:
-https://github.com/ziijhayvfx/ziijhay-apps
+Find the whole family in the CJ Hub:
+https://github.com/ceejvfx/ceejvfx-apps
 
-Made by Carl Justine Dagohoy / ZiiJHayy
+Made by Carl Justine Dagohoy / CJVFX

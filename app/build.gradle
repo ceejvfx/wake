@@ -3,8 +3,8 @@ plugins {
 }
 
 // Signing passwords live only in signing/keystore-info.txt
-// (never in this file). ZiiJHayWake has its OWN key, separate
-// from the other ZiiJhay apps.
+// (never in this file). Wake by CJVFX has its OWN key, separate
+// from the other CJVFX apps.
 def keyInfo = file('../signing/keystore-info.txt').text
 def storePw = (keyInfo =~ /Store password: (\S+)/)[0][1]
 def keyPw = (keyInfo =~ /Key password: (\S+)/)[0][1]
@@ -17,8 +17,8 @@ android {
         applicationId 'com.cjd.ziijhaywake'
         minSdk 26
         targetSdk 34
-        versionCode 8
-        versionName '0.8'
+        versionCode 9
+        versionName '0.9'
     }
 
     signingConfigs {

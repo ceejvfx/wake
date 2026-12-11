@@ -4,7 +4,7 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Pure turn-by-turn logic for ZiiJHayWake v0.7: where the rider
+ * Pure turn-by-turn logic for Wake by CJVFX v0.7: where the rider
  * is along the road route, which turn is next, off-route
  * detection, voice-announce timing, and honest instruction
  * wording. No Android dependencies; desktop tests cover this.

@@ -13,7 +13,7 @@ import android.view.View;
 import android.view.animation.LinearInterpolator;
 
 /**
- * The family C2 miniature mascot in ZiiJHayWake, drawn from her
+ * The family C2 miniature mascot in Wake by CJVFX, drawn from her
  * bundled portraits. A map pin floats beside her; on a trip it
  * pulses, and at wake time the bell rings with sound arcs.
  */

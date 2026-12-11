@@ -1,5 +1,5 @@
 #!/bin/sh
-# Desktop tests for ZiiJHayWake pure logic (Geo + TripLogic).
+# Desktop tests for Wake by CJVFX pure logic (Geo + TripLogic).
 set -e
 cd "$(dirname "$0")/.."
 JDK="$HOME/workspace/toolchain/jdk17/bin"

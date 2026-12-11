@@ -7,7 +7,7 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * Pure offline-map tile math for ZiiJHayWake v0.7: which OSM
+ * Pure offline-map tile math for Wake by CJVFX v0.7: which OSM
  * tiles cover a saved place, size estimates, and delete-set
  * logic. No Android dependencies; desktop tests cover this.
  *
