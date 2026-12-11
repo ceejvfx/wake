@@ -16,6 +16,8 @@ public final class TripState {
     /** -1 until the first GPS fix. */
     public volatile double distanceM = -1;
     public volatile double speedMps = -1;
+    /** Direction of travel, degrees; NaN until known. */
+    public volatile double bearingDeg = Double.NaN;
     public volatile float accuracyM = -1;
     public volatile long lastFixAt;
     public volatile boolean earlyWarned;
@@ -45,6 +47,7 @@ public final class TripState {
         placeName = "";
         distanceM = -1;
         speedMps = -1;
+        bearingDeg = Double.NaN;
         accuracyM = -1;
         lastFixAt = 0;
         earlyWarned = false;

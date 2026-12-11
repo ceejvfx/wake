@@ -34,6 +34,10 @@ import android.os.Looper;
 import android.os.PowerManager;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.TextUtils;
+import android.text.style.RelativeSizeSpan;
 import android.speech.tts.TextToSpeech;
 import android.util.Rational;
 import android.util.TypedValue;
@@ -1524,6 +1528,7 @@ public class MainActivity extends Activity {
     }
 
     private void seedMap(MapView map) {
+        map.setNavigation(store.navigationView());
         map.setRouteListener((road, distM, durS, cached, route) -> {
             routeKnown = true;
             roadRoute = road;
@@ -1556,6 +1561,7 @@ public class MainActivity extends Activity {
                 map.setUserLocation(lk[0], lk[1]);
             } else if (p != null) map.centerOn(p.lat, p.lon, 15);
         }
+        map.setBearing(st.bearingDeg, st.speedMps);
         map.fitTrip();
     }
 
@@ -1582,10 +1588,12 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
         seedMap(tripMap);
+        tripMap.setAutoCamera(true);
         updateNav();
         tripMap.setOnTap(this::showFullMap);
         tripMap.setOnUserPan(() -> {
             tripMapFollow = false;
+            if (tripMap != null) tripMap.setAutoCamera(false);
             if (tripRecenter != null) {
                 tripRecenter.setVisibility(View.VISIBLE);
             }
@@ -1605,7 +1613,7 @@ public class MainActivity extends Activity {
         tripRecenter.setOnClickListener(v -> {
             tripMapFollow = true;
             tripRecenter.setVisibility(View.GONE);
-            if (tripMap != null) tripMap.fitTrip();
+            if (tripMap != null) tripMap.setAutoCamera(true);
         });
 
         tripMapHint = label("Tap the map to enlarge. Finding a "
@@ -1656,8 +1664,10 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
         seedMap(fullMap);
+        fullMap.setAutoCamera(true);
         fullMap.setOnUserPan(() -> {
             fullFollow = false;
+            if (fullMap != null) fullMap.setAutoCamera(false);
             paintFollowBtn();
         });
 
@@ -1673,7 +1683,7 @@ public class MainActivity extends Activity {
         fullFollowBtn.setOnClickListener(v -> {
             fullFollow = !fullFollow;
             paintFollowBtn();
-            if (fullFollow && fullMap != null) fullMap.fitTrip();
+            if (fullMap != null) fullMap.setAutoCamera(fullFollow);
         });
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -1684,7 +1694,7 @@ public class MainActivity extends Activity {
         recenter.setOnClickListener(v -> {
             fullFollow = true;
             paintFollowBtn();
-            if (fullMap != null) fullMap.fitTrip();
+            if (fullMap != null) fullMap.setAutoCamera(true);
         });
         LinearLayout.LayoutParams rlp2 = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -1904,6 +1914,11 @@ public class MainActivity extends Activity {
                         ? "Off route \u00B7 rerouting when online"
                         : "Driving-route guide for jeep/bus roads")
                 + " \u00B7 tap for all steps";
+        double hint = navState.arrived ? 0
+                : navState.distanceToTurnM;
+        if (tripMap != null) tripMap.setNavHints(hint);
+        if (fullMap != null) fullMap.setNavHints(hint);
+        if (pipMap != null) pipMap.setNavHints(hint);
         paintNavBanner(tripNavBanner, tripNavArrow, tripNavDist,
                 tripNavText, tripNavSub, step, dist, sub);
         paintNavBanner(fullNavBanner, fullNavArrow, fullNavDist,
@@ -2012,14 +2027,17 @@ public class MainActivity extends Activity {
         if (!Double.isNaN(st.userLat)) {
             navUserLat = st.userLat; navUserLon = st.userLon;
             if (tripMap != null && currentTab == 1) {
+                tripMap.setBearing(st.bearingDeg, st.speedMps);
                 tripMap.setUserLocation(st.userLat, st.userLon);
                 if (tripMapFollow) tripMap.fitTrip();
             }
             if (fullMap != null) {
+                fullMap.setBearing(st.bearingDeg, st.speedMps);
                 fullMap.setUserLocation(st.userLat, st.userLon);
                 if (fullFollow) fullMap.fitTrip();
             }
             if (pipMap != null) {
+                pipMap.setBearing(st.bearingDeg, st.speedMps);
                 pipMap.setUserLocation(st.userLat, st.userLon);
                 pipMap.fitTrip();
             }
@@ -2193,15 +2211,21 @@ public class MainActivity extends Activity {
             root.addView(pipMap, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT));
+            pipMap.setCompact(true);
             seedMap(pipMap);
+            // Slim navigation banner: next turn prominent on
+            // line 1, destination on line 2, never more.
             pipOverlay = label("", 13, true, Color.WHITE);
-            pipOverlay.setBackground(rounded(0xE67C3AED, 14));
-            pipOverlay.setPadding(dp(10), dp(6), dp(10), dp(6));
+            pipOverlay.setBackground(rounded(0xE67C3AED, 12));
+            pipOverlay.setPadding(dp(9), dp(5), dp(9), dp(5));
+            pipOverlay.setMaxLines(2);
+            pipOverlay.setEllipsize(TextUtils.TruncateAt.END);
+            pipOverlay.setLineSpacing(0, 1.05f);
             FrameLayout.LayoutParams olp = new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT);
             olp.gravity = Gravity.TOP | Gravity.START;
-            olp.setMargins(dp(8), dp(8), dp(8), 0);
+            olp.setMargins(dp(6), dp(6), dp(6), 0);
             root.addView(pipOverlay, olp);
             setContentView(root);
             paintPipOverlay();
@@ -2222,30 +2246,44 @@ public class MainActivity extends Activity {
             pipOverlay.setText("No trip running");
             return;
         }
-        StringBuilder sb = new StringBuilder();
-        sb.append(st.placeName);
-        if (st.distanceM >= 0) {
-            sb.append(" \u00B7 ")
-                    .append(Geo.formatDistance(st.distanceM));
-        }
+        String dest = st.placeName
+                + (st.distanceM >= 0
+                        ? " \u00B7 " + Geo.formatDistance(st.distanceM)
+                        : "");
+        String line1 = null, line2 = dest;
         if (navState != null && currentRoute != null
                 && navState.stepIndex >= 0
                 && navState.stepIndex < currentRoute.steps.size()) {
             RouteLogic.Step step =
                     currentRoute.steps.get(navState.stepIndex);
-            sb.append("\n");
-            if (!navState.arrived
-                    && navState.distanceToTurnM >= 30) {
+            StringBuilder sb = new StringBuilder();
+            if (navState.arrived) {
+                sb.append("Arriving \u00B7 ");
+            } else if (navState.distanceToTurnM >= 30) {
                 sb.append(Geo.formatDistance(
                         navState.distanceToTurnM)).append(" \u00B7 ");
+            } else {
+                sb.append("Now \u00B7 ");
             }
             sb.append(NavLogic.instruction(step));
+            line1 = sb.toString();
             if (navState.offRouteM
                     > NavLogic.OffRouteDetector.THRESHOLD_M) {
-                sb.append("\nOff route \u00B7 rerouting when online");
+                line2 = dest + " \u00B7 Off route";
             }
         }
-        pipOverlay.setText(sb.toString());
+        if (line1 == null) {
+            line1 = dest;
+            line2 = routeKnown && !roadRoute
+                    ? "Straight guide (offline)"
+                    : "Finding a road route\u2026";
+        }
+        SpannableString text = new SpannableString(
+                line1 + "\n" + line2);
+        text.setSpan(new RelativeSizeSpan(0.82f),
+                line1.length() + 1, text.length(),
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        pipOverlay.setText(text);
     }
 
     private void batteryCard(LinearLayout page) {
@@ -2589,6 +2627,49 @@ public class MainActivity extends Activity {
         });
         voiceRow.addView(voiceSwitch);
         voiceCard.addView(voiceRow);
+
+        // Map view: Navigation (heading-up) / North-up
+        LinearLayout mapCard = card(page);
+        mapCard.addView(label("Map view", 17, true, cInk));
+        TextView mapSub = label("Navigation turns the map so "
+                + "the road ahead is always up, like Google "
+                + "Maps, in the floating window and full-screen "
+                + "map. North-up keeps north at the top and "
+                + "frames you and your stop together.",
+                14, false, cInkSoft);
+        mapSub.setPadding(0, dp(3), 0, dp(10));
+        mapCard.addView(mapSub);
+        LinearLayout mapSeg = new LinearLayout(this);
+        mapSeg.setOrientation(LinearLayout.HORIZONTAL);
+        mapSeg.setBackground(rounded(dark ? 0xFF2C2C2E
+                : 0xFFEFEFF0, 12));
+        mapSeg.setPadding(dp(3), dp(3), dp(3), dp(3));
+        String[] mapNames = {"Navigation", "North-up"};
+        TextView[] mapBtns = new TextView[2];
+        for (int i = 0; i < 2; i++) {
+            final int idx = i;
+            TextView b = label(mapNames[i], 15, true, cInk);
+            b.setGravity(Gravity.CENTER);
+            b.setPadding(dp(8), dp(9), dp(8), dp(9));
+            b.setOnClickListener(v -> {
+                store.setNavigationView(idx == 0);
+                paintSegment(mapBtns, idx);
+                if (tripMap != null) {
+                    tripMap.setNavigation(idx == 0);
+                }
+                if (fullMap != null) {
+                    fullMap.setNavigation(idx == 0);
+                }
+                toast(idx == 0
+                        ? "Navigation view \u2014 heading up."
+                        : "North-up view.");
+            });
+            mapBtns[i] = b;
+            mapSeg.addView(b, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        }
+        paintSegment(mapBtns, store.navigationView() ? 0 : 1);
+        mapCard.addView(mapSeg);
 
         // GPS update interval (Auto adaptive or fixed seconds)
         LinearLayout gpsCard = card(page);

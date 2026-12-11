@@ -598,6 +598,56 @@ public class TestWake {
         check("gps interval: 1s stays 1s near stop",
                 Geo.effectivePollMs(1, 600, 500, -1) == 1000);
 
+
+        // --- v0.14: PiP fit + heading-up navigation ---
+        // Carl's PiP screenshot: 1.1 km to School in a small
+        // floating window must frame street level, not zoom 3.
+        double[] pip = Geo.fitCamera(14.6760, 121.0437,
+                14.6860, 121.0437, true, true, 500,
+                480, 300, 14 * 2.75, 52 * 2.75, 16 * 2.75, true);
+        check("pip fit: 1.1km in small window zooms street level",
+                pip[0] >= 14 && pip[0] <= 17.5);
+        check("pip fit: center between rider and stop",
+                pip[1] > 14.676 && pip[1] < 14.686);
+        // Even absurd padding can never force a region view.
+        double[] pipPad = Geo.fitCamera(14.6760, 121.0437,
+                14.6860, 121.0437, true, true, 500,
+                480, 300, 44 * 2.75, 118 * 2.75, 44 * 2.75, true);
+        check("pip fit: oversized pads capped, no zoom-3 fallback",
+                pipPad[0] >= 12.5);
+        // Far stop in PiP: center rider at street level.
+        double[] pipFar = Geo.fitCamera(14.6760, 121.0437,
+                14.7760, 121.0437, true, true, 500,
+                480, 300, 40, 140, 44, true);
+        check("pip fit: far stop centers rider z16",
+                pipFar[0] == 16.0 && pipFar[1] == 14.6760);
+        // Full-screen north-up still frames both points.
+        double[] full = Geo.fitCamera(14.6760, 121.0437,
+                14.7760, 121.0437, true, true, 500,
+                1080, 2200, 120, 320, 120, false);
+        check("full fit: 11km framed, zoom sane",
+                full[0] > 10 && full[0] < 15);
+        check("bearing: north/east/south/west",
+                Math.abs(Geo.bearingDegrees(14.6, 121.0, 14.7, 121.0)) < 1
+                && Math.abs(Geo.bearingDegrees(14.6, 121.0, 14.6, 121.1) - 90) < 1
+                && Math.abs(Geo.bearingDegrees(14.7, 121.0, 14.6, 121.0) - 180) < 1
+                && Math.abs(Geo.bearingDegrees(14.6, 121.1, 14.6, 121.0) - 270) < 1);
+        check("angle lerp: wraps shortest way 350->10",
+                Geo.lerpAngle(350, 10, 5) == 355
+                && Geo.lerpAngle(355, 10, 20) == 10
+                && Geo.lerpAngle(10, 350, 5) == 5);
+        check("nav target: moving uses bearing, unknown is north",
+                Geo.navTargetBearing(123, 8, 0) == 123
+                && Geo.navTargetBearing(Double.NaN, 8, 0) == 0);
+        check("nav target: brief stop holds, long stop north",
+                Geo.navTargetBearing(123, 0, 5_000) == 123
+                && Geo.navTargetBearing(123, 0, 30_000) == 0);
+        check("nav zoom: slow closer than fast, turn zooms in",
+                Geo.navZoom(1, -1, 5000) > Geo.navZoom(20, -1, 5000)
+                && Geo.navZoom(10, 80, 5000) > Geo.navZoom(10, 900, 5000)
+                && Geo.navZoom(20, -1, 200) >= 16.8
+                && Geo.navZoom(30, -1, 9000) >= 14.8);
+
         System.out.println("\n" + passed + " passed, " + failed + " failed");
         if (failed > 0) System.exit(1);
     }

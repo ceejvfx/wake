@@ -192,4 +192,143 @@ public final class Geo {
     public static int[] parentTile(int x, int y) {
         return new int[]{x >> 1, y >> 1, x & 1, y & 1};
     }
+
+    // --- Navigation (heading-up) + camera fitting ---
+
+    /** Initial bearing from point 1 to point 2, degrees 0..360. */
+    public static double bearingDegrees(double lat1, double lon1,
+                                        double lat2, double lon2) {
+        double p1 = Math.toRadians(lat1), p2 = Math.toRadians(lat2);
+        double dl = Math.toRadians(lon2 - lon1);
+        double y = Math.sin(dl) * Math.cos(p2);
+        double x = Math.cos(p1) * Math.sin(p2)
+                - Math.sin(p1) * Math.cos(p2) * Math.cos(dl);
+        double deg = Math.toDegrees(Math.atan2(y, x));
+        return (deg + 360.0) % 360.0;
+    }
+
+    /** Shortest signed turn from one heading to another, -180..180. */
+    public static double angleDelta(double fromDeg, double toDeg) {
+        double d = (toDeg - fromDeg) % 360.0;
+        if (d > 180.0) d -= 360.0;
+        if (d < -180.0) d += 360.0;
+        return d;
+    }
+
+    /**
+     * Smooth heading step: move at most maxStepDeg toward the
+     * target along the shortest arc (350 -> 10 turns +20, never
+     * the long way around), so the map glides instead of spinning.
+     */
+    public static double lerpAngle(double currentDeg, double targetDeg,
+                                   double maxStepDeg) {
+        double d = angleDelta(currentDeg, targetDeg);
+        double step = Math.max(-maxStepDeg,
+                Math.min(maxStepDeg, d));
+        return (currentDeg + step + 360.0) % 360.0;
+    }
+
+    /**
+     * Heading the map should face. While moving with a known
+     * bearing it is that bearing; with no bearing ever, or after
+     * being stopped a while, it eases back to north (0) instead
+     * of spinning at every traffic stop.
+     */
+    public static double navTargetBearing(double bearingDeg,
+                                          double speedMps,
+                                          long msSinceMoving) {
+        if (Double.isNaN(bearingDeg)) return 0;
+        if (speedMps >= 1.2) return (bearingDeg + 360.0) % 360.0;
+        if (msSinceMoving > 20_000) return 0;
+        return (bearingDeg + 360.0) % 360.0;
+    }
+
+    /**
+     * Street-level navigation zoom: closer when slow or when a
+     * turn / the stop is near, wider at speed so the road ahead
+     * stays visible. distToTurnM / distToDestM may be -1 unknown.
+     */
+    public static double navZoom(double speedMps, double distToTurnM,
+                                 double distToDestM) {
+        double z;
+        if (speedMps < 2) z = 17.0;
+        else if (speedMps < 6) z = 16.7;
+        else if (speedMps < 11) z = 16.2;
+        else if (speedMps < 17) z = 15.7;
+        else if (speedMps < 25) z = 15.2;
+        else z = 14.8;
+        if (distToTurnM >= 0 && distToTurnM < 120) z += 0.5;
+        else if (distToTurnM >= 0 && distToTurnM < 300) z += 0.25;
+        if (distToDestM >= 0 && distToDestM < 400) {
+            z = Math.max(z, 16.8);
+        }
+        return Math.max(14.8, Math.min(17.5, z));
+    }
+
+    /**
+     * Camera framing user + destination inside a viewport of
+     * widthPx x heightPx with the given pixel padding. Returns
+     * {zoomF, centerLat, centerLon}. Padding is capped to a
+     * fraction of the viewport, so the available area is always
+     * positive: in the small PiP window the old fixed 118dp top
+     * pad was taller than the window itself, no zoom ever
+     * "fitted", and the map fell back to zoom 3 (a whole
+     * region). In compact (PiP) mode a far destination instead
+     * centers the rider at street level; the overlay carries
+     * the remaining distance.
+     */
+    public static double[] fitCamera(double userLat, double userLon,
+                                     double destLat, double destLon,
+                                     boolean hasUser, boolean hasDest,
+                                     double radiusM, int widthPx,
+                                     int heightPx, double padX,
+                                     double padTop, double padBot,
+                                     boolean compact) {
+        double aLat = hasDest ? destLat : userLat;
+        double aLon = hasDest ? destLon : userLon;
+        double bLat = hasUser ? userLat : aLat;
+        double bLon = hasUser ? userLon : aLon;
+        if (compact && hasUser && hasDest
+                && distanceMeters(userLat, userLon, destLat, destLon)
+                        > 3500) {
+            return new double[]{16.0, userLat, userLon};
+        }
+        if (!hasUser || !hasDest) {
+            return new double[]{compact ? 16.0 : 15.5, aLat, aLon};
+        }
+        double px = Math.min(padX, widthPx * 0.18);
+        double pt = Math.min(padTop, heightPx * 0.34);
+        double pb = Math.min(padBot, heightPx * 0.18);
+        double availW = Math.max(60, widthPx - 2 * px);
+        double availH = Math.max(60, heightPx - pt - pb);
+        // Spans in tile units at zoom 0; pixels at zoom z are
+        // span * 256 * 2^z, plus the wake-radius circle.
+        double spanTx = Math.abs(lonToTileX(aLon, 0)
+                - lonToTileX(bLon, 0));
+        double spanTy = Math.abs(latToTileY(aLat, 0)
+                - latToTileY(bLat, 0));
+        double midLat = (aLat + bLat) / 2;
+        // Radius as tile units at zoom 0 (capped so a 5 km
+        // radius cannot force a region view in a small window).
+        double rTiles = Math.min(radiusM, compact ? 200 : 1500)
+                / metersPerPixel(midLat, 0) / 256.0;
+        double needTx = spanTx + 2 * rTiles;
+        double needTy = spanTy + rTiles;
+        double zx = needTx > 1e-9
+                ? Math.log(availW / (256.0 * needTx)) / Math.log(2)
+                : 19;
+        double zy = needTy > 1e-9
+                ? Math.log(availH / (256.0 * needTy)) / Math.log(2)
+                : 19;
+        double z = Math.min(zx, zy);
+        z = compact ? Math.max(12.5, Math.min(17.5, z))
+                : Math.max(3.0, Math.min(19.0, z));
+        double midTx = (lonToTileXF(aLon, z) + lonToTileXF(bLon, z)) / 2;
+        double midTy = (latToTileYF(aLat, z) + latToTileYF(bLat, z)) / 2;
+        // Shift so the pair sits below the top overlay/headroom.
+        midTy -= (pt - pb) / 2.0 / 256.0;
+        double cLat = Math.max(-85, Math.min(85, tileYFToLat(midTy, z)));
+        double cLon = tileXFToLon(midTx, z);
+        return new double[]{z, cLat, cLon};
+    }
 }

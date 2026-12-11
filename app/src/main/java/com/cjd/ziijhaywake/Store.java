@@ -218,6 +218,14 @@ public final class Store {
         prefs.edit().putBoolean("voiceGuidance", b).apply();
     }
 
+    /** Navigation (heading-up) map view; default on. */
+    public boolean navigationView() {
+        return prefs.getBoolean("navigationView", true);
+    }
+    public void setNavigationView(boolean b) {
+        prefs.edit().putBoolean("navigationView", b).apply();
+    }
+
     /** GPS update interval seconds; 0 = Auto (adaptive). */
     public int gpsIntervalSec() {
         return prefs.getInt("gpsIntervalSec", 0);

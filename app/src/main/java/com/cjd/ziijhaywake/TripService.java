@@ -182,6 +182,16 @@ public class TripService extends Service implements LocationListener {
                 loc.getLongitude(), place.lat, place.lon);
         st.distanceM = dist;
         st.speedMps = loc.hasSpeed() ? loc.getSpeed() : -1;
+        if (loc.hasBearing() && st.speedMps >= 1.2) {
+            st.bearingDeg = loc.getBearing();
+        } else if (!Double.isNaN(st.userLat)
+                && Geo.distanceMeters(st.userLat, st.userLon,
+                        loc.getLatitude(), loc.getLongitude()) > 12) {
+            // No GPS bearing: direction between fixes.
+            st.bearingDeg = Geo.bearingDegrees(st.userLat,
+                    st.userLon, loc.getLatitude(),
+                    loc.getLongitude());
+        }
         st.accuracyM = loc.hasAccuracy() ? loc.getAccuracy() : -1;
         st.lastFixAt = System.currentTimeMillis();
         st.userLat = loc.getLatitude();

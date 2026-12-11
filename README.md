@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/ziijhayvfx/ziijhaywake/main/banner.png" alt="Wake by CJVFX — Wake up at your stop" width="100%">
+  <img src="https://raw.githubusercontent.com/ceejvfx/wake/main/banner.png" alt="Wake by CJVFX — Wake up at your stop" width="100%">
 </p>
 
 <h1 align="center">Wake by CJVFX</h1>
@@ -13,7 +13,7 @@ ever slept past their stop.
 
 ## Download
 
-**[Download Wake.apk](https://github.com/ziijhayvfx/ziijhay-apps/releases/download/wake-v0.9/Wake.apk)** · v0.9 · Android 8.0+
+**[Download Wake.apk](https://github.com/ceejvfx/ceejvfx-apps/releases/download/wake-v0.14/Wake.apk)** · v0.14 · Android 8.0+
 
 Or get it free in the **CJ Hub** — the home of every CJVFX
 app: https://github.com/ceejvfx/ceejvfx-apps
@@ -29,6 +29,13 @@ on low-end phones.
   radius from 100 m to 5 km
 - **C2 standing on the road at your stop**, holding a flag, marks
   your destination on the trip map
+- **Navigation view + floating window** — heading-up like
+  Google Maps (road ahead always up, rider in the lower
+  third, zoom adapts to speed and the next turn) in the
+  picture-in-picture floating window, full-screen map and
+  trip map; Settings can switch back to North-up. The
+  floating window frames the ride at street level with a
+  slim two-line next-turn banner, and works offline
 - **Trip map + full-screen tappable map** — live position, speed,
   ETA, distance and a "Getting close" progress bar
 - **Real road route** — a violet line follows the actual roads

@@ -101,6 +101,26 @@ public class MapView extends View {
     // Trip mode: geo-anchored destination + user markers instead of
     // the center pin (place editor keeps the center-pin behavior).
     private boolean tripMode;
+    // Compact = PiP floating window: small overlay/markers, no
+    // zoom buttons, camera refits on every resize.
+    private boolean compact;
+    // Navigation view: heading-up rotation, rider anchored in
+    // the lower third, speed-adaptive street zoom. Off = the
+    // classic north-up fit-both-points camera.
+    private boolean navMode = true;
+    private boolean autoCamera;
+    private double gpsBearing = Double.NaN;
+    private double moveBearing = Double.NaN;
+    private double speedMps = -1;
+    private double distToTurnM = -1;
+    private double shownBearing; // smoothed heading on screen
+    private double targetZoomF = -1; // smoothed nav zoom
+    private long lastMovingAt;
+    private long lastFrameAt;
+    private double prevUserLat = Double.NaN, prevUserLon = Double.NaN;
+    private boolean navActiveCached;
+    private double knownBearingCached = Double.NaN;
+    private long knownBearingAt;
     private boolean hasDest, hasUser;
     private double destLat, destLon, userLat, userLon;
     private Runnable tapListener, panListener;
@@ -167,17 +187,17 @@ public class MapView extends View {
         }
         // Geo point currently under the focus pixel.
         double cx = Geo.lonToTileXF(centerLon, zoomF)
-                + (fx - getWidth() / 2.0) / TILE;
+                + (fx - anchorX()) / TILE;
         double cy = Geo.latToTileYF(centerLat, zoomF)
-                + (fy - getHeight() / 2.0) / TILE;
+                + (fy - anchorY()) / TILE;
         double focusLon = Geo.tileXFToLon(cx, zoomF);
         double focusLat = Geo.tileYFToLat(cy, zoomF);
         zoomF = newZoomF;
         // Recenter so that point lands back under the focus pixel.
         double ncx = Geo.lonToTileXF(focusLon, zoomF)
-                - (fx - getWidth() / 2.0) / TILE;
+                - (fx - anchorX()) / TILE;
         double ncy = Geo.latToTileYF(focusLat, zoomF)
-                - (fy - getHeight() / 2.0) / TILE;
+                - (fy - anchorY()) / TILE;
         centerLon = Geo.tileXFToLon(ncx, zoomF);
         centerLat = Math.max(-85, Math.min(85,
                 Geo.tileYFToLat(ncy, zoomF)));
@@ -235,6 +255,83 @@ public class MapView extends View {
         }
     }
     public void setShowPin(boolean b) { showPin = b; invalidate(); }
+
+    public void setCompact(boolean b) {
+        compact = b;
+        if (b) autoCamera = true;
+        fitTrip();
+    }
+
+    public void setNavigation(boolean b) {
+        navMode = b;
+        if (!b) targetZoomF = -1;
+        fitTrip();
+    }
+
+    /** Follow camera on/off (pan turns it off, Recenter on). */
+    public void setAutoCamera(boolean b) {
+        autoCamera = b;
+        if (b) fitTrip();
+    }
+
+    public void setBearing(double bearingDeg, double speed) {
+        gpsBearing = bearingDeg;
+        speedMps = speed;
+        if (speed >= 1.2) lastMovingAt = System.currentTimeMillis();
+        if (autoCamera) applyCamera();
+        invalidate();
+    }
+
+    public void setNavHints(double distTurnM) {
+        distToTurnM = distTurnM;
+        if (autoCamera) applyCamera();
+    }
+
+    /** Best known heading: GPS, else movement, else route.
+     *  Cached briefly: anchor math asks every projection. */
+    private double knownBearing() {
+        long nowMs = System.currentTimeMillis();
+        if (nowMs - knownBearingAt < 400) return knownBearingCached;
+        knownBearingAt = nowMs;
+        knownBearingCached = computeKnownBearing();
+        return knownBearingCached;
+    }
+
+    private double computeKnownBearing() {
+        if (!Double.isNaN(gpsBearing)) return gpsBearing;
+        if (!Double.isNaN(moveBearing)) return moveBearing;
+        RouteLogic.Route r = activeRoute();
+        if (r != null && r.points() > 1 && hasUser) {
+            // Aim at a route point a little ahead of the rider.
+            for (int k = 0; k < r.points(); k++) {
+                if (Geo.distanceMeters(userLat, userLon,
+                        r.lats[k], r.lons[k]) > 40) {
+                    return Geo.bearingDegrees(userLat, userLon,
+                            r.lats[k], r.lons[k]);
+                }
+            }
+        }
+        return Double.NaN;
+    }
+
+    private boolean navActive() {
+        navActiveCached = navMode && tripMode && hasUser
+                && autoCamera
+                && !Double.isNaN(knownBearing())
+                && (speedMps >= 1.2
+                    || System.currentTimeMillis() - lastMovingAt
+                            <= 20_000);
+        return navActiveCached;
+    }
+
+    /** Screen anchor of the map center geo point. In navigation
+     *  the rider sits in the lower third, road ahead above. */
+    private float anchorX() { return getWidth() / 2f; }
+    private float anchorY() {
+        return navActiveCached
+                ? getHeight() * (compact ? 0.64f : 0.68f)
+                : getHeight() / 2f;
+    }
     public void setRadiusM(double m) { radiusM = m; invalidate(); }
     public double centerLat() { return centerLat; }
     public double centerLon() { return centerLon; }
@@ -257,9 +354,19 @@ public class MapView extends View {
 
     public void setUserLocation(double lat, double lon) {
         if (Double.isNaN(lat) || Double.isNaN(lon)) return;
+        if (!Double.isNaN(prevUserLat)
+                && Geo.distanceMeters(prevUserLat, prevUserLon,
+                        lat, lon) > 12) {
+            moveBearing = Geo.bearingDegrees(prevUserLat,
+                    prevUserLon, lat, lon);
+            prevUserLat = lat; prevUserLon = lon;
+        } else if (Double.isNaN(prevUserLat)) {
+            prevUserLat = lat; prevUserLon = lon;
+        }
         hasUser = true; userLat = lat; userLon = lon;
         checkOffRoute();
         maybeFetchRoute();
+        if (autoCamera) applyCamera();
         invalidate();
     }
 
@@ -451,64 +558,104 @@ public class MapView extends View {
     private float projX(double lon) {
         return (float) ((Geo.lonToTileXF(lon, zoomF)
                 - Geo.lonToTileXF(centerLon, zoomF)) * TILE
-                + getWidth() / 2.0);
+                + anchorX());
     }
 
     private float projY(double lat) {
         return (float) ((Geo.latToTileYF(lat, zoomF)
                 - Geo.latToTileYF(centerLat, zoomF)) * TILE
-                + getHeight() / 2.0);
+                + anchorY());
     }
 
-    /** Frame destination (+radius, +marker headroom) and user. */
+    /** Frame the trip: navigation camera while riding, else
+     *  fit rider + stop (compact PiP pads stay inside the
+     *  little window, so it can never zoom out to a region). */
     public void fitTrip() {
         if (getWidth() == 0 || getHeight() == 0) {
             post(this::fitTrip);
             return;
         }
-        if (!hasDest && !hasUser) return;
-        double aLat = hasDest ? destLat : userLat;
-        double aLon = hasDest ? destLon : userLon;
-        double bLat = hasUser ? userLat : aLat;
-        double bLon = hasUser ? userLon : aLon;
-        float padX = 44 * dp, padTop = 118 * dp, padBot = 44 * dp;
-        int best = 15;
-        for (int z = 19; z >= 3; z--) {
-            double spanX = Math.abs(Geo.lonToTileX(aLon, z)
-                    - Geo.lonToTileX(bLon, z)) * TILE;
-            double spanY = Math.abs(Geo.latToTileY(aLat, z)
-                    - Geo.latToTileY(bLat, z)) * TILE;
-            double rPx = hasDest
-                    ? radiusM / Geo.metersPerPixel(aLat, z) : 0;
-            if (spanX + 2 * Math.min(rPx, 120 * dp)
-                    <= getWidth() - 2 * padX
-                    && spanY + Math.min(rPx, 120 * dp)
-                    <= getHeight() - padTop - padBot) {
-                best = z;
-                break;
-            }
-            best = z;
-        }
-        zoomF = best;
-        double midTx = (Geo.lonToTileX(aLon, best)
-                + Geo.lonToTileX(bLon, best)) / 2;
-        double midTy = (Geo.latToTileY(aLat, best)
-                + Geo.latToTileY(bLat, best)) / 2;
-        // shift so the pair sits below the marker headroom
-        midTy -= (padTop - padBot) / 2.0 / TILE;
-        centerLon = Geo.tileXToLon(midTx, best);
-        centerLat = Math.max(-85, Math.min(85,
-                Geo.tileYToLat(midTy, best)));
+        applyCamera();
         invalidate();
+    }
+
+    private void applyCamera() {
+        if (getWidth() == 0 || getHeight() == 0) return;
+        if (!hasDest && !hasUser) return;
+        if (navActive()) {
+            // Rider anchored lower-third, heading up, zoom by
+            // speed / next turn / remaining distance. Zoom is
+            // eased in onDraw toward this target.
+            centerLat = userLat;
+            centerLon = userLon;
+            double distDest = hasDest ? Geo.distanceMeters(
+                    userLat, userLon, destLat, destLon) : -1;
+            targetZoomF = Geo.navZoom(speedMps, distToTurnM,
+                    distDest) - (compact ? 0.3 : 0);
+            if (Math.abs(targetZoomF - zoomF) > 2.5) {
+                zoomF = targetZoomF; // first fix: no long glide
+            }
+            return;
+        }
+        targetZoomF = -1;
+        double padX = compact ? 14 * dp : 44 * dp;
+        double padTop = compact ? 52 * dp : 118 * dp;
+        double padBot = compact ? 16 * dp : 44 * dp;
+        double[] cam = Geo.fitCamera(userLat, userLon, destLat,
+                destLon, hasUser, hasDest, radiusM, getWidth(),
+                getHeight(), padX, padTop, padBot, compact);
+        zoomF = cam[0];
+        centerLat = cam[1];
+        centerLon = cam[2];
+    }
+
+    @Override
+    protected void onSizeChanged(int w, int h, int ow, int oh) {
+        super.onSizeChanged(w, h, ow, oh);
+        // PiP enter/resize (and rotation): refit to the new
+        // window instead of keeping a camera framed for the
+        // full screen.
+        if (w > 0 && h > 0 && tripMode && (compact || autoCamera)) {
+            post(this::fitTrip);
+        }
     }
 
     private void notifyCenter() {
         if (listener != null) listener.onCenterChanged(centerLat, centerLon);
     }
 
+    /** Ease heading + nav zoom toward their targets. */
+    private void stepNavAnimation() {
+        long now = System.currentTimeMillis();
+        double dt = lastFrameAt == 0 ? 0.016
+                : Math.min(0.1, (now - lastFrameAt) / 1000.0);
+        lastFrameAt = now;
+        navActive();
+        double target = (navMode && tripMode && autoCamera)
+                ? Geo.navTargetBearing(knownBearing(), speedMps,
+                        now - lastMovingAt)
+                : 0;
+        boolean moving = Math.abs(Geo.angleDelta(shownBearing,
+                target)) > 0.05;
+        if (moving) {
+            shownBearing = Geo.lerpAngle(shownBearing, target,
+                    110.0 * dt);
+        } else {
+            shownBearing = target;
+        }
+        if (targetZoomF > 0
+                && Math.abs(targetZoomF - zoomF) > 0.005) {
+            zoomF += (targetZoomF - zoomF)
+                    * Math.min(1.0, dt * 2.5);
+            moving = true;
+        }
+        if (moving) postInvalidateDelayed(16);
+    }
+
     @Override
     protected void onDraw(Canvas c) {
         stepZoomAnimation();
+        stepNavAnimation();
         int w = getWidth(), h = getHeight();
         // Map-like neutral background (never a black flash): the
         // pale tone of OSM land, slightly deeper in dark mode.
@@ -520,20 +667,27 @@ public class MapView extends View {
         float tilePx = (float) (TILE * Geo.tileScale(zoomF));
         double cx = Geo.lonToTileX(centerLon, zb);
         double cy = Geo.latToTileY(centerLat, zb);
-        int tilesX = (int) (w / tilePx) + 3;
-        int tilesY = (int) (h / tilePx) + 3;
+        // Rotated (heading-up) view needs tiles out to the
+        // corners: cover the diagonal, not just w x h.
+        double diag = Math.hypot(w, h);
+        int tilesX = (int) (diag / tilePx) + 3;
+        int tilesY = (int) (diag / tilePx) + 3;
         int x0 = (int) Math.floor(cx) - tilesX / 2;
         int y0 = (int) Math.floor(cy) - tilesY / 2;
         int max = 1 << zb;
         long now = System.currentTimeMillis();
         boolean fading = false;
+        c.save();
+        if (Math.abs(shownBearing) > 0.01) {
+            c.rotate((float) -shownBearing, anchorX(), anchorY());
+        }
 
         for (int tx = x0; tx < x0 + tilesX; tx++) {
             for (int ty = y0; ty < y0 + tilesY; ty++) {
                 if (ty < 0 || ty >= max) continue;
                 int wx = ((tx % max) + max) % max;
-                float left = (float) ((tx - cx) * tilePx + w / 2.0);
-                float top = (float) ((ty - cy) * tilePx + h / 2.0);
+                float left = (float) ((tx - cx) * tilePx + anchorX());
+                float top = (float) ((ty - cy) * tilePx + anchorY());
                 RectF dst = new RectF(left, top, left + tilePx,
                         top + tilePx);
                 String key = zb + "/" + wx + "/" + ty;
@@ -572,7 +726,7 @@ public class MapView extends View {
             paint.setColor(0x33007AFF);
             c.drawCircle(px, py, rPx, paint);
             paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(3);
+            paint.setStrokeWidth(compact ? 2 : 3);
             paint.setColor(0xFF007AFF);
             c.drawCircle(px, py, rPx, paint);
             paint.setStyle(Paint.Style.FILL);
@@ -582,19 +736,26 @@ public class MapView extends View {
         }
 
         if (tripMode) drawTripOverlay(c);
+        c.restore();
 
-        drawZoomButtons(c);
+        if (!compact) drawZoomButtons(c);
 
-        // attribution (required by OpenStreetMap)
-        String attr = activeRoute() != null
-                ? "\u00A9 OpenStreetMap contributors \u00B7 Route OSRM"
-                : "\u00A9 OpenStreetMap contributors";
-        paint.setTextSize(26f);
+        // attribution (required by OpenStreetMap); tiny single
+        // line in the PiP window
+        String attr = compact
+                ? (activeRoute() != null
+                        ? "\u00A9 OpenStreetMap \u00B7 OSRM"
+                        : "\u00A9 OpenStreetMap")
+                : (activeRoute() != null
+                        ? "\u00A9 OpenStreetMap contributors \u00B7 Route OSRM"
+                        : "\u00A9 OpenStreetMap contributors");
+        paint.setTextSize((compact ? 7.5f : 10f) * dp);
         float tw = paint.measureText(attr);
+        float ah = (compact ? 13f : 18f) * dp;
         paint.setColor(dark ? 0xB3000000 : 0xB3FFFFFF);
-        c.drawRect(w - tw - 16, h - 40, w, h, paint);
+        c.drawRect(w - tw - 10 * dp, h - ah, w, h, paint);
         paint.setColor(dark ? Color.WHITE : 0xFF333333);
-        c.drawText(attr, w - tw - 8, h - 12, paint);
+        c.drawText(attr, w - tw - 5 * dp, h - ah * 0.28f, paint);
     }
 
     /**
@@ -606,42 +767,49 @@ public class MapView extends View {
      * flag waves).
      */
     private void drawDestinationMarker(Canvas c, float px, float py) {
+        // Counter-rotate so C2 stays upright heading-up, and
+        // shrink her in the PiP window.
+        c.save();
+        if (Math.abs(shownBearing) > 0.01) {
+            c.rotate((float) shownBearing, px, py);
+        }
+        float ms = compact ? 0.55f : 1f;
         float t = (System.currentTimeMillis() % 2400) / 2400f;
 
         // small ground shadow under her feet, on the road
         paint.setColor(0x40000000);
-        c.drawOval(new RectF(px - 20 * dp, py - 4 * dp,
-                px + 20 * dp, py + 4 * dp), paint);
+        c.drawOval(new RectF(px - 20 * dp * ms, py - 4 * dp * ms,
+                px + 20 * dp * ms, py + 4 * dp * ms), paint);
         // exact-point dot on the coordinate
         paint.setColor(0xFF7C3AED);
-        c.drawCircle(px, py, 3 * dp, paint);
+        c.drawCircle(px, py, 3 * dp * ms, paint);
         paint.setColor(Color.WHITE);
-        c.drawCircle(px, py, 1.4f * dp, paint);
+        c.drawCircle(px, py, 1.4f * dp * ms, paint);
 
         float feetY = py; // nakatapak sa daan: feet on the coordinate
 
         // flag pole, planted on the ground beside her
-        float poleX = px + 16 * dp;
-        float poleTop = feetY - 58 * dp;
+        float poleX = px + 16 * dp * ms;
+        float poleTop = feetY - 58 * dp * ms;
         paint.setColor(0xFF8A6D3B);
         paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(2.4f * dp);
+        paint.setStrokeWidth(2.4f * dp * ms);
         paint.setStrokeCap(Paint.Cap.ROUND);
         c.drawLine(poleX, feetY, poleX, poleTop, paint);
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(0xFFFFCC00);
-        c.drawCircle(poleX, poleTop - 2 * dp, 3 * dp, paint);
+        c.drawCircle(poleX, poleTop - 2 * dp * ms, 3 * dp * ms, paint);
 
         // waving violet flag with a white star
-        float wave = (float) Math.sin(t * Math.PI * 2 + 1.2) * 2.4f * dp;
-        float flagW = 34 * dp, flagH = 20 * dp;
+        float wave = (float) Math.sin(t * Math.PI * 2 + 1.2) * 2.4f * dp * ms;
+        float flagW = 34 * dp * ms, flagH = 20 * dp * ms;
         Path flag = new Path();
         flag.moveTo(poleX, poleTop);
-        flag.quadTo(poleX + flagW * 0.5f, poleTop - 3 * dp + wave,
-                poleX + flagW, poleTop + 2 * dp + wave);
+        flag.quadTo(poleX + flagW * 0.5f, poleTop - 3 * dp * ms + wave,
+                poleX + flagW, poleTop + 2 * dp * ms + wave);
         flag.lineTo(poleX + flagW, poleTop + flagH + wave * 0.6f);
         flag.quadTo(poleX + flagW * 0.5f,
-                poleTop + flagH - 3 * dp + wave * 0.6f,
+                poleTop + flagH - 3 * dp * ms + wave * 0.6f,
                 poleX, poleTop + flagH);
         flag.close();
         paint.setColor(0xFF7C3AED);
@@ -650,26 +818,27 @@ public class MapView extends View {
         Path stripe = new Path();
         stripe.moveTo(poleX, poleTop + flagH * 0.68f);
         stripe.quadTo(poleX + flagW * 0.5f,
-                poleTop + flagH * 0.68f - 3 * dp + wave * 0.6f,
+                poleTop + flagH * 0.68f - 3 * dp * ms + wave * 0.6f,
                 poleX + flagW, poleTop + flagH * 0.68f + wave * 0.6f);
         stripe.lineTo(poleX + flagW, poleTop + flagH + wave * 0.6f);
         stripe.quadTo(poleX + flagW * 0.5f,
-                poleTop + flagH - 3 * dp + wave * 0.6f,
+                poleTop + flagH - 3 * dp * ms + wave * 0.6f,
                 poleX, poleTop + flagH);
         stripe.close();
         c.drawPath(stripe, paint);
         paint.setColor(Color.WHITE);
         drawStar(c, poleX + flagW * 0.42f,
-                poleTop + flagH * 0.36f + wave * 0.5f, 5.2f * dp);
+                poleTop + flagH * 0.36f + wave * 0.5f, 5.2f * dp * ms);
 
         // C2 herself, standing on the road at the stop
         if (mascot != null) {
-            float mh = 62 * dp;
+            float mh = 62 * dp * ms;
             float mw = mh * mascot.getWidth() / mascot.getHeight();
             float left = px - mw * 0.58f;
             RectF dst = new RectF(left, feetY - mh, left + mw, feetY);
             c.drawBitmap(mascot, null, dst, bmpPaint);
         }
+        c.restore();
     }
 
     /**
@@ -712,10 +881,10 @@ public class MapView extends View {
                     if (k == 0) path.moveTo(x, y); else path.lineTo(x, y);
                 }
                 paint.setPathEffect(null);
-                paint.setStrokeWidth(7 * dp);
+                paint.setStrokeWidth((compact ? 5 : 7) * dp);
                 paint.setColor(0xCCFFFFFF);
                 c.drawPath(path, paint);
-                paint.setStrokeWidth(4 * dp);
+                paint.setStrokeWidth((compact ? 3 : 4) * dp);
                 paint.setColor(0xFF7C3AED);
                 c.drawPath(path, paint);
                 // Faint dotted grey connectors where the rider /
@@ -741,7 +910,7 @@ public class MapView extends View {
             paint.setColor(0x33007AFF);
             c.drawCircle(px, py, rPx, paint);
             paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(3);
+            paint.setStrokeWidth(compact ? 2 : 3);
             paint.setColor(0xFF007AFF);
             c.drawCircle(px, py, rPx, paint);
             paint.setStyle(Paint.Style.FILL);
@@ -750,12 +919,39 @@ public class MapView extends View {
         }
         if (hasUser) {
             float ux = projX(userLon), uy = projY(userLat);
+            float us = compact ? 0.7f : 1f;
             paint.setColor(0x33007AFF);
-            c.drawCircle(ux, uy, 18 * dp, paint);
-            paint.setColor(Color.WHITE);
-            c.drawCircle(ux, uy, 9 * dp, paint);
-            paint.setColor(0xFF007AFF);
-            c.drawCircle(ux, uy, 6.5f * dp, paint);
+            c.drawCircle(ux, uy, 18 * dp * us, paint);
+            if (navActiveCached || Math.abs(shownBearing) > 0.01) {
+                // Navigation arrow, always pointing up-screen
+                // (the direction of travel, heading-up).
+                c.save();
+                if (Math.abs(shownBearing) > 0.01) {
+                    c.rotate((float) shownBearing, ux, uy);
+                }
+                float a = 13 * dp * us;
+                Path arrow = new Path();
+                arrow.moveTo(ux, uy - a);
+                arrow.lineTo(ux + a * 0.72f, uy + a * 0.85f);
+                arrow.lineTo(ux, uy + a * 0.42f);
+                arrow.lineTo(ux - a * 0.72f, uy + a * 0.85f);
+                arrow.close();
+                paint.setStyle(Paint.Style.FILL);
+                paint.setColor(Color.WHITE);
+                paint.setStrokeWidth(3 * dp * us);
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeJoin(Paint.Join.ROUND);
+                c.drawPath(arrow, paint);
+                paint.setStyle(Paint.Style.FILL);
+                paint.setColor(0xFF007AFF);
+                c.drawPath(arrow, paint);
+                c.restore();
+            } else {
+                paint.setColor(Color.WHITE);
+                c.drawCircle(ux, uy, 9 * dp * us, paint);
+                paint.setColor(0xFF007AFF);
+                c.drawCircle(ux, uy, 6.5f * dp * us, paint);
+            }
         }
     }
 
@@ -893,8 +1089,9 @@ public class MapView extends View {
         lastPrefetchAt = now;
         lastPrefetchZoom = zb;
         int ccx = (int) Math.floor(cx), ccy = (int) Math.floor(cy);
-        int rx = getWidth() / TILE / 2 + 2;
-        int ry = getHeight() / TILE / 2 + 2;
+        int rx = (int) (Math.hypot(getWidth(), getHeight())
+                / TILE / 2) + 2;
+        int ry = rx;
         for (int tx = ccx - rx; tx <= ccx + rx; tx++) {
             requestTile(zb, tx, ccy - ry);
             requestTile(zb, tx, ccy + ry);
@@ -973,10 +1170,17 @@ public class MapView extends View {
                             + Math.abs(e.getY() - downY) > 12 * dp) {
                         notifyPan();
                     }
+                    // Screen drag -> map drag under heading-up
+                    // rotation, so the map follows the finger.
+                    double br = Math.toRadians(shownBearing);
+                    double mdx = dx * Math.cos(br)
+                            - dy * Math.sin(br);
+                    double mdy = dx * Math.sin(br)
+                            + dy * Math.cos(br);
                     double cx = Geo.lonToTileXF(centerLon, zoomF)
-                            - dx / TILE;
+                            - mdx / TILE;
                     double cy = Geo.latToTileYF(centerLat, zoomF)
-                            - dy / TILE;
+                            - mdy / TILE;
                     centerLon = Geo.tileXFToLon(cx, zoomF);
                     centerLat = Math.max(-85, Math.min(85,
                             Geo.tileYFToLat(cy, zoomF)));
@@ -989,11 +1193,13 @@ public class MapView extends View {
                 if (!moved
                         && System.currentTimeMillis() - downAt < 350) {
                     float ux = e.getX(), uy = e.getY();
-                    if (zoomBtnRect(true).contains(ux, uy)) {
+                    if (!compact
+                            && zoomBtnRect(true).contains(ux, uy)) {
                         notifyPan();
                         animateZoomTo(Math.floor(zoomF) + 1,
                                 getWidth() / 2f, getHeight() / 2f);
-                    } else if (zoomBtnRect(false).contains(ux, uy)) {
+                    } else if (!compact
+                            && zoomBtnRect(false).contains(ux, uy)) {
                         notifyPan();
                         animateZoomTo(Math.ceil(zoomF) - 1,
                                 getWidth() / 2f, getHeight() / 2f);
