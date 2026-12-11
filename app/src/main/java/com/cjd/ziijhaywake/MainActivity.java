@@ -4,13 +4,20 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.Dialog;
+import android.app.PictureInPictureParams;
+import android.app.PendingIntent;
+import android.app.RemoteAction;
 import android.content.ComponentName;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.res.ColorStateList;
 import android.database.Cursor;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Color;
+import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.Icon;
@@ -28,6 +35,7 @@ import android.os.PowerManager;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.speech.tts.TextToSpeech;
+import android.util.Rational;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.Window;
@@ -56,6 +64,7 @@ import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
+import java.util.Collections;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -90,7 +99,21 @@ public class MainActivity extends Activity {
     private ProgressBar tripProgress;
     private Boolean tripUiActive;
     private MediaPlayer previewPlayer;
-    private MapView tripMap, fullMap;
+    private MapView tripMap, fullMap, pipMap;
+    private TextView pipOverlay;
+    private boolean inPip;
+    private static final String ACTION_PIP_CANCEL =
+            "com.cjd.ziijhaywake.PIP_CANCEL";
+    private final BroadcastReceiver pipReceiver =
+            new BroadcastReceiver() {
+                @Override public void onReceive(Context c, Intent i) {
+                    if (ACTION_PIP_CANCEL.equals(i.getAction())) {
+                        TripService.send(MainActivity.this,
+                                TripService.ACTION_STOP);
+                        toast("Trip cancelled.");
+                    }
+                }
+            };
     private boolean tripMapFollow = true, fullFollow = true;
     private TextView tripRecenter, fullFollowBtn;
     private TextView tripMapHint, fullRouteLabel;
@@ -121,6 +144,14 @@ public class MainActivity extends Activity {
         offlineMaps = new OfflineMaps(this);
         applyTheme();
         buildShell();
+        IntentFilter pipFilter = new IntentFilter(ACTION_PIP_CANCEL);
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(pipReceiver, pipFilter,
+                    Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            registerReceiver(pipReceiver, pipFilter);
+        }
+        updatePipParams();
         TripState.get().setListener(() -> runOnUiThread(this::refreshTrip));
         // Resume UI state if a trip is already running.
         if (store.activeTripPlaceId() >= 0 && !TripState.get().active) {
@@ -226,6 +257,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        try { unregisterReceiver(pipReceiver); } catch (Exception ignored) {}
         stopVoice();
         if (tts != null) { tts.shutdown(); tts = null; }
         super.onDestroy();
@@ -1386,6 +1418,18 @@ public class MainActivity extends Activity {
 
         TripState st = TripState.get();
         if (st.active) {
+            TextView floatBtn = softButton(page,
+                    "Floating window (picture-in-picture)");
+            floatBtn.setOnClickListener(v -> enterPip(true));
+            TextView floatHint = label("Shrink Wake into a small "
+                    + "floating map over other apps, like Google "
+                    + "Maps. It also happens by itself when you "
+                    + "leave the app during a trip. Tap the floating "
+                    + "window to come back. Works offline with "
+                    + "your downloaded maps and cached route.",
+                    13, false, cInkSoft);
+            floatHint.setPadding(dp(4), dp(8), dp(4), 0);
+            page.addView(floatHint);
             TextView share = softButton(page, "Share trip snapshot");
             share.setOnClickListener(v -> shareTrip());
             TextView shareHint = label("Sends your location, distance "
@@ -1647,6 +1691,18 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         rlp2.leftMargin = dp(10);
         bar.addView(recenter, rlp2);
+        TextView floatChip = mapChip("Float");
+        LinearLayout.LayoutParams flp3 = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        flp3.leftMargin = dp(10);
+        bar.addView(floatChip, flp3);
+        floatChip.setOnClickListener(v -> {
+            if (fullDialog != null) fullDialog.dismiss();
+            // Let the dialog go away before shrinking to PiP.
+            new Handler(Looper.getMainLooper()).postDelayed(
+                    () -> enterPip(true), 250);
+        });
         root.addView(bar, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -1963,8 +2019,14 @@ public class MainActivity extends Activity {
                 fullMap.setUserLocation(st.userLat, st.userLon);
                 if (fullFollow) fullMap.fitTrip();
             }
+            if (pipMap != null) {
+                pipMap.setUserLocation(st.userLat, st.userLon);
+                pipMap.fitTrip();
+            }
         }
         updateNav();
+        paintPipOverlay();
+        updatePipParams();
         if (!st.active) {
             stopVoice();
             announcer.reset();
@@ -2026,6 +2088,164 @@ public class MainActivity extends Activity {
             if (st.snoozing) sb.append("\nSnoozed \u2014 alarm again soon.");
         }
         tripStatus.setText(sb.toString());
+    }
+
+
+    // ------------------------------------------------ picture-in-picture
+    // Google-Maps-style floating window during a trip: leaving
+    // the app shrinks Wake to a small live map (user dot, road
+    // route, C2 at the stop, next-turn/distance overlay). Tap
+    // the window to return; its action cancels the trip.
+
+    private boolean pipSupported() {
+        return getPackageManager().hasSystemFeature(
+                PackageManager.FEATURE_PICTURE_IN_PICTURE);
+    }
+
+    private PictureInPictureParams pipParams() {
+        PictureInPictureParams.Builder b =
+                new PictureInPictureParams.Builder()
+                        .setAspectRatio(new Rational(16, 10));
+        View src = fullMap != null ? fullMap : tripMap;
+        if (src != null && src.getWidth() > 0) {
+            Rect r = new Rect();
+            src.getGlobalVisibleRect(r);
+            if (!r.isEmpty()) b.setSourceRectHint(r);
+        }
+        Intent cancel = new Intent(ACTION_PIP_CANCEL)
+                .setPackage(getPackageName());
+        PendingIntent pi = PendingIntent.getBroadcast(this, 7, cancel,
+                PendingIntent.FLAG_UPDATE_CURRENT
+                        | PendingIntent.FLAG_IMMUTABLE);
+        b.setActions(Collections.singletonList(new RemoteAction(
+                Icon.createWithResource(this,
+                        android.R.drawable.ic_menu_close_clear_cancel),
+                "Cancel trip", "Cancel trip", pi)));
+        if (Build.VERSION.SDK_INT >= 31) {
+            // Auto-shrink on Home / app switch while a trip runs.
+            b.setAutoEnterEnabled(TripState.get().active);
+            b.setSeamlessResizeEnabled(true);
+        }
+        return b.build();
+    }
+
+    private void updatePipParams() {
+        if (!pipSupported() || inPip) return;
+        try { setPictureInPictureParams(pipParams()); }
+        catch (Exception ignored) {}
+    }
+
+    private void enterPip(boolean manual) {
+        if (!TripState.get().active) {
+            if (manual) toast("Start a trip first \u2014 the "
+                    + "floating window follows your ride.");
+            return;
+        }
+        if (!pipSupported()) {
+            if (manual) toast("This phone does not support "
+                    + "picture-in-picture.");
+            return;
+        }
+        boolean ok = false;
+        try {
+            ok = enterPictureInPictureMode(pipParams());
+        } catch (Exception ignored) {}
+        if (!ok && manual) {
+            new AlertDialog.Builder(this)
+                    .setTitle("Allow picture-in-picture")
+                    .setMessage("Android blocked the floating "
+                            + "window. In Settings, allow "
+                            + "picture-in-picture for Wake, then "
+                            + "try again.")
+                    .setPositiveButton("Open app settings", (d, w) -> {
+                        Intent i = new Intent(Settings
+                                .ACTION_APPLICATION_DETAILS_SETTINGS);
+                        i.setData(Uri.parse("package:"
+                                + getPackageName()));
+                        startActivity(i);
+                    })
+                    .setNegativeButton("Not now", null)
+                    .show();
+        }
+    }
+
+    @Override
+    public void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        // Pre-Android-12 has no auto-enter; shrink manually when
+        // the rider leaves during a trip (Home / Recents).
+        if (TripState.get().active && !inPip
+                && Build.VERSION.SDK_INT < 31) {
+            enterPip(false);
+        }
+    }
+
+    @Override
+    public void onPictureInPictureModeChanged(boolean isInPip,
+                                              Configuration newConfig) {
+        super.onPictureInPictureModeChanged(isInPip, newConfig);
+        inPip = isInPip;
+        if (isInPip) {
+            if (fullDialog != null) fullDialog.dismiss();
+            FrameLayout root = new FrameLayout(this);
+            root.setBackgroundColor(cBg);
+            pipMap = new MapView(this, dark);
+            root.addView(pipMap, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
+            seedMap(pipMap);
+            pipOverlay = label("", 13, true, Color.WHITE);
+            pipOverlay.setBackground(rounded(0xE67C3AED, 14));
+            pipOverlay.setPadding(dp(10), dp(6), dp(10), dp(6));
+            FrameLayout.LayoutParams olp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            olp.gravity = Gravity.TOP | Gravity.START;
+            olp.setMargins(dp(8), dp(8), dp(8), 0);
+            root.addView(pipOverlay, olp);
+            setContentView(root);
+            paintPipOverlay();
+            if (pipMap != null) pipMap.fitTrip();
+        } else {
+            pipMap = null;
+            pipOverlay = null;
+            buildShell();
+            showTab(TripState.get().active ? 1 : currentTab);
+            updatePipParams();
+        }
+    }
+
+    private void paintPipOverlay() {
+        if (pipOverlay == null) return;
+        TripState st = TripState.get();
+        if (!st.active) {
+            pipOverlay.setText("No trip running");
+            return;
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append(st.placeName);
+        if (st.distanceM >= 0) {
+            sb.append(" \u00B7 ")
+                    .append(Geo.formatDistance(st.distanceM));
+        }
+        if (navState != null && currentRoute != null
+                && navState.stepIndex >= 0
+                && navState.stepIndex < currentRoute.steps.size()) {
+            RouteLogic.Step step =
+                    currentRoute.steps.get(navState.stepIndex);
+            sb.append("\n");
+            if (!navState.arrived
+                    && navState.distanceToTurnM >= 30) {
+                sb.append(Geo.formatDistance(
+                        navState.distanceToTurnM)).append(" \u00B7 ");
+            }
+            sb.append(NavLogic.instruction(step));
+            if (navState.offRouteM
+                    > NavLogic.OffRouteDetector.THRESHOLD_M) {
+                sb.append("\nOff route \u00B7 rerouting when online");
+            }
+        }
+        pipOverlay.setText(sb.toString());
     }
 
     private void batteryCard(LinearLayout page) {
