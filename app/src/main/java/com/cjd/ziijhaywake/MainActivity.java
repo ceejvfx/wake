@@ -1,0 +1,2319 @@
+package com.cjd.ziijhaywake;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.Dialog;
+import android.content.ComponentName;
+import android.content.Intent;
+import android.content.res.ColorStateList;
+import android.database.Cursor;
+import android.content.pm.PackageManager;
+import android.content.res.Configuration;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.Icon;
+import android.media.AudioAttributes;
+import android.media.MediaPlayer;
+import android.location.Location;
+import android.location.LocationListener;
+import android.location.LocationManager;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.PowerManager;
+import android.provider.OpenableColumns;
+import android.provider.Settings;
+import android.speech.tts.TextToSpeech;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.Window;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.ScrollView;
+import android.widget.SeekBar;
+import android.widget.Switch;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * ZiiJHayWake: "Wake up at your stop." Save your stop once, start
+ * a trip, sleep — the phone watches GPS in the background and
+ * wakes you inside your chosen radius. English, worldwide,
+ * lightweight, no Google Play services needed.
+ */
+public class MainActivity extends Activity {
+
+    private static final int REQ_LOCATION = 51;
+    private static final int REQ_NOTIF = 52;
+    private static final int REQ_PICK_SOUND = 53;
+
+    private Store store;
+    private final ExecutorService bg = Executors.newSingleThreadExecutor();
+    private FrameLayout pageHost;
+    private final TextView[] tabLabels = new TextView[4];
+    private final ImageView[] tabIcons = new ImageView[4];
+    private int currentTab = 0;
+    private boolean dark;
+
+    // theme colors resolved in applyTheme
+    private int cBg, cSurface, cInk, cInkSoft, cAccent, cLine, cGood, cError;
+
+    private MiniMascotView mascot;
+    private TextView tripStatus;
+    private TextView tripDistVal, tripSpeedVal, tripEtaVal;
+    private TextView tripProgressLabel;
+    private ProgressBar tripProgress;
+    private Boolean tripUiActive;
+    private MediaPlayer previewPlayer;
+    private MapView tripMap, fullMap;
+    private boolean tripMapFollow = true, fullFollow = true;
+    private TextView tripRecenter, fullFollowBtn;
+    private TextView tripMapHint, fullRouteLabel;
+    private boolean roadRoute, routeKnown, routeCached;
+    private double roadDistanceM = -1, roadDurationS = -1;
+    private RouteLogic.Route currentRoute;
+    private long currentRouteFetchedAt = -1;
+    private double navUserLat = Double.NaN, navUserLon = Double.NaN;
+    private int navStepIndex = -1;
+    private NavLogic.NavState navState;
+    private final NavLogic.Announcer announcer = new NavLogic.Announcer();
+    private LinearLayout tripNavBanner, fullNavBanner;
+    private ArrowView tripNavArrow, fullNavArrow;
+    private TextView tripNavDist, tripNavText, tripNavSub;
+    private TextView fullNavDist, fullNavText, fullNavSub;
+    private OfflineMaps offlineMaps;
+    private TextToSpeech tts;
+    private boolean ttsReady;
+    private Dialog fullDialog;
+    private LinearLayout placesHost;
+    private LinearLayout historyHost;
+    private Runnable pendingAfterLocation;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        store = new Store(this);
+        offlineMaps = new OfflineMaps(this);
+        applyTheme();
+        super.onCreate(savedInstanceState);
+        buildShell();
+        TripState.get().setListener(() -> runOnUiThread(this::refreshTrip));
+        // Resume UI state if a trip is already running.
+        if (store.activeTripPlaceId() >= 0 && !TripState.get().active) {
+            Store.Place p = store.placeById(store.activeTripPlaceId());
+            if (p != null) {
+                TripState st = TripState.get();
+                st.active = true; st.placeId = p.id; st.placeName = p.name;
+                st.radiusM = p.radiusM;
+                st.destLat = p.lat; st.destLon = p.lon;
+                st.startedAt = store.activeTripStartedAt();
+                st.startDistanceM = store.tripStartDistance();
+            }
+        }
+        showTab(TripState.get().active ? 1 : 0);
+        if (!store.onboarded()) showOnboarding();
+        handleAutostartExtra(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleAutostartExtra(intent);
+    }
+
+    /** Quick Settings tile tap: start a trip to the last place. */
+    private void handleAutostartExtra(Intent intent) {
+        if (intent == null || !intent.getBooleanExtra(
+                WakeTileService.EXTRA_AUTOSTART_LAST, false)) return;
+        intent.removeExtra(WakeTileService.EXTRA_AUTOSTART_LAST);
+        if (TripState.get().active) {
+            showTab(1);
+            toast("Trip already running to "
+                    + TripState.get().placeName + ".");
+            return;
+        }
+        Store.Place last = store.lastPlace();
+        if (last == null) {
+            showTab(0);
+            toast("Save a place first, then the tile can start "
+                    + "a trip to it.");
+            return;
+        }
+        startTrip(last);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        stopPreview();
+    }
+
+    @Override
+    protected void onDestroy() {
+        stopVoice();
+        if (tts != null) { tts.shutdown(); tts = null; }
+        super.onDestroy();
+    }
+
+    private void applyTheme() {
+        int mode = store.themeMode();
+        boolean systemDark = (getResources().getConfiguration().uiMode
+                & Configuration.UI_MODE_NIGHT_MASK)
+                == Configuration.UI_MODE_NIGHT_YES;
+        dark = mode == 2 || (mode == 0 && systemDark);
+        setTheme(dark ? R.style.Theme_ZiiJHayWake_Dark
+                : R.style.Theme_ZiiJHayWake_Light);
+        cBg = dark ? 0xFF000000 : 0xFFF2F2F7;
+        cSurface = dark ? 0xFF1C1C1E : 0xFFFFFFFF;
+        cInk = dark ? 0xFFFFFFFF : 0xFF000000;
+        cInkSoft = dark ? 0xFFAEAEB2 : 0xFF636366;
+        cAccent = dark ? 0xFF0A84FF : 0xFF007AFF;
+        cLine = dark ? 0xFF38383A : 0xFFDCDCE0;
+        cGood = 0xFF34C759;
+        cError = 0xFFFF3B30;
+    }
+
+    // ------------------------------------------------------------ shell
+
+    private void buildShell() {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(cBg);
+        pageHost = new FrameLayout(this);
+        root.addView(pageHost, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        LinearLayout tabBar = new LinearLayout(this);
+        tabBar.setOrientation(LinearLayout.HORIZONTAL);
+        tabBar.setBackgroundColor(cSurface);
+        tabBar.setPadding(0, dp(6), 0, dp(10));
+        String[] names = {"Places", "Trip", "History", "Settings"};
+        int[] icons = {R.drawable.ic_tab_places, R.drawable.ic_tab_trip,
+                R.drawable.ic_tab_history, R.drawable.ic_tab_settings};
+        for (int i = 0; i < 4; i++) {
+            final int idx = i;
+            LinearLayout tab = new LinearLayout(this);
+            tab.setOrientation(LinearLayout.VERTICAL);
+            tab.setGravity(Gravity.CENTER);
+            ImageView iv = new ImageView(this);
+            iv.setImageResource(icons[i]);
+            tab.addView(iv, new LinearLayout.LayoutParams(dp(26), dp(26)));
+            TextView tv = label(names[i], 11, false, cInkSoft);
+            tv.setGravity(Gravity.CENTER);
+            tab.addView(tv);
+            tab.setOnClickListener(v -> showTab(idx));
+            tabIcons[i] = iv;
+            tabLabels[i] = tv;
+            tabBar.addView(tab, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        }
+        root.addView(tabBar);
+        setContentView(root);
+    }
+
+    private void showTab(int idx) {
+        currentTab = idx;
+        for (int i = 0; i < 4; i++) {
+            int color = i == idx ? cAccent : cInkSoft;
+            tabLabels[i].setTextColor(color);
+            tabIcons[i].setColorFilter(color);
+        }
+        tripNavBanner = null;
+        tripNavArrow = null;
+        tripNavDist = tripNavText = tripNavSub = null;
+        tripMapHint = null;
+        pageHost.removeAllViews();
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setPadding(dp(18), dp(18), dp(18), dp(28));
+        scroll.addView(page);
+        pageHost.addView(scroll);
+        switch (idx) {
+            case 0: buildPlaces(page); break;
+            case 1: buildTrip(page); break;
+            case 2: buildHistory(page); break;
+            default: buildSettings(page); break;
+        }
+    }
+
+    // ------------------------------------------------------------ helpers
+
+    private int dp(int v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
+    }
+
+    private TextView label(String s, float sp, boolean bold, int color) {
+        TextView t = new TextView(this);
+        t.setText(s);
+        t.setTextSize(sp);
+        t.setTextColor(color);
+        if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
+        return t;
+    }
+
+    private GradientDrawable rounded(int color, float radiusDp) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(color);
+        g.setCornerRadius(dp((int) radiusDp));
+        return g;
+    }
+
+    private LinearLayout card(LinearLayout parent) {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setBackground(rounded(cSurface, 18));
+        c.setPadding(dp(16), dp(14), dp(16), dp(14));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(12);
+        parent.addView(c, lp);
+        return c;
+    }
+
+    private TextView primaryButton(LinearLayout parent, String text) {
+        TextView b = label(text, 17, true, Color.WHITE);
+        b.setGravity(Gravity.CENTER);
+        b.setBackground(rounded(cAccent, 16));
+        b.setPadding(dp(16), dp(14), dp(16), dp(14));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(14);
+        parent.addView(b, lp);
+        return b;
+    }
+
+    private TextView softButton(LinearLayout parent, String text) {
+        TextView b = label(text, 16, true, cAccent);
+        b.setGravity(Gravity.CENTER);
+        b.setBackground(rounded(dark ? 0xFF2C2C2E : 0xFFE9F2FF, 16));
+        b.setPadding(dp(16), dp(13), dp(16), dp(13));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(10);
+        parent.addView(b, lp);
+        return b;
+    }
+
+    private void header(LinearLayout page, String title, String sub) {
+        page.addView(label(title, 30, true, cInk));
+        if (sub != null) {
+            TextView s = label(sub, 15, false, cInkSoft);
+            s.setPadding(0, dp(4), 0, 0);
+            page.addView(s);
+        }
+    }
+
+    private void toast(String s) {
+        Toast.makeText(this, s, Toast.LENGTH_LONG).show();
+    }
+
+    // ------------------------------------------------------------ onboarding
+
+    private void showOnboarding() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(22), dp(10), dp(22), dp(6));
+        MiniMascotView m = new MiniMascotView(this);
+        box.addView(m, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(150)));
+        box.addView(label("Wake up at your stop", 22, true, cInk));
+        TextView body = label(
+                "1. Save your stop once \u2014 your school, home, or office.\n"
+                + "2. Start a trip before you ride, then sleep.\n"
+                + "3. ZiiJHayWake watches GPS quietly and wakes you "
+                + "when you are close.\n\n"
+                + "It works offline and saves battery by checking "
+                + "GPS rarely when you are far, often when near.",
+                15, false, cInkSoft);
+        body.setPadding(0, dp(10), 0, 0);
+        box.addView(body);
+        new AlertDialog.Builder(this)
+                .setView(box)
+                .setPositiveButton("Get started", (d, w) -> {
+                    store.setOnboarded();
+                    ensurePermissions();
+                })
+                .setCancelable(false)
+                .show();
+    }
+
+    private boolean hasLocationPermission() {
+        return checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void ensurePermissions() {
+        if (!hasLocationPermission()) {
+            requestPermissions(new String[]{
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION},
+                    REQ_LOCATION);
+        }
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{
+                    Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIF);
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int code, String[] perms,
+                                           int[] results) {
+        super.onRequestPermissionsResult(code, perms, results);
+        if (code == REQ_LOCATION) {
+            boolean granted = results.length > 0
+                    && results[0] == PackageManager.PERMISSION_GRANTED;
+            if (granted && pendingAfterLocation != null) {
+                Runnable r = pendingAfterLocation;
+                pendingAfterLocation = null;
+                r.run();
+            } else if (!granted) {
+                toast("Location permission is needed so the app can "
+                        + "tell when you reach your stop.");
+            }
+        }
+    }
+
+    private void withLocation(Runnable r) {
+        if (hasLocationPermission()) r.run();
+        else {
+            pendingAfterLocation = r;
+            ensurePermissions();
+        }
+    }
+
+    // ------------------------------------------------------------ places
+
+    private void buildPlaces(LinearLayout page) {
+        header(page, "ZiiJHayWake", "Wake up at your stop");
+        LinearLayout hero = card(page);
+        mascot = new MiniMascotView(this);
+        mascot.setMood(TripState.get().active
+                ? MiniMascotView.Mood.TRIP : MiniMascotView.Mood.IDLE);
+        hero.addView(mascot, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(150)));
+        TextView heroText = label(TripState.get().active
+                ? "Trip running to " + TripState.get().placeName
+                : "Save your stop, start a trip, and sleep. "
+                + "We will wake you when you are close.",
+                15, false, cInkSoft);
+        heroText.setGravity(Gravity.CENTER);
+        hero.addView(heroText);
+
+        placesHost = new LinearLayout(this);
+        placesHost.setOrientation(LinearLayout.VERTICAL);
+        page.addView(placesHost);
+        refreshPlaces();
+
+        TextView add = primaryButton(page, "Add a place");
+        add.setOnClickListener(v -> showAddPlace());
+    }
+
+    private void refreshPlaces() {
+        if (placesHost == null) return;
+        placesHost.removeAllViews();
+        List<Store.Place> places = store.places();
+        if (places.isEmpty()) {
+            LinearLayout c = card(placesHost);
+            c.addView(label("No places yet", 17, true, cInk));
+            TextView s = label("Add your school, home, or office. "
+                    + "You only save each stop once.", 14, false, cInkSoft);
+            s.setPadding(0, dp(4), 0, 0);
+            c.addView(s);
+            return;
+        }
+        for (Store.Place p : places) {
+            LinearLayout c = card(placesHost);
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout texts = new LinearLayout(this);
+            texts.setOrientation(LinearLayout.VERTICAL);
+            texts.addView(label(p.name, 18, true, cInk));
+            texts.addView(label("Wake within "
+                    + Geo.formatDistance(p.radiusM) + "  \u00B7  "
+                    + String.format(Locale.US, "%.5f, %.5f", p.lat, p.lon),
+                    13, false, cInkSoft));
+            row.addView(texts, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            TextView edit = label("Edit", 15, true, cAccent);
+            edit.setPadding(dp(10), dp(8), dp(2), dp(8));
+            edit.setOnClickListener(v -> showEditPlace(p));
+            row.addView(edit);
+            c.addView(row);
+            boolean running = TripState.get().active
+                    && TripState.get().placeId == p.id;
+            TextView start = primaryButton(c, running
+                    ? "Trip running \u2014 view" : "Start trip to " + p.name);
+            if (running) start.setBackground(rounded(cGood, 16));
+            start.setOnClickListener(v -> {
+                if (running) showTab(1);
+                else startTrip(p);
+            });
+            TextView offline = softButton(c, "Download offline map");
+            offline.setOnClickListener(v ->
+                    confirmOfflineDownload(p.id, p.name, p.lat, p.lon));
+            bg.execute(() -> {
+                OfflineMaps.Coverage cov =
+                        offlineMaps.coverage(p.id, p.lat, p.lon);
+                runOnUiThread(() -> {
+                    if (cov.complete()) {
+                        offline.setText("Offline map downloaded \u00B7 "
+                                + OfflineTiles.formatBytes(cov.presentBytes));
+                    } else if (cov.presentTiles > 0) {
+                        offline.setText("Offline map partial ("
+                                + cov.presentTiles + "/" + cov.totalTiles
+                                + ") \u00B7 tap to finish");
+                    }
+                });
+            });
+        }
+    }
+
+    private void startTrip(Store.Place p) {
+        withLocation(() -> {
+            ensurePermissions();
+            TripService.start(this, p.id);
+            showTab(1);
+            toast("Trip started. Sleep well \u2014 we will wake you near "
+                    + p.name + ".");
+        });
+    }
+
+    private void showAddPlace() {
+        String[] options = {
+                "Save my current location",
+                "Pin on the map",
+                "Search by place name"};
+        new AlertDialog.Builder(this)
+                .setTitle("Add a place")
+                .setItems(options, (d, which) -> {
+                    if (which == 0) addFromCurrentLocation();
+                    else if (which == 1) showMapPicker(null);
+                    else showSearchPlace();
+                })
+                .show();
+    }
+
+    private void addFromCurrentLocation() {
+        withLocation(() -> {
+            toast("Getting your location\u2026");
+            LocationManager lm = (LocationManager)
+                    getSystemService(LOCATION_SERVICE);
+            try {
+                lm.requestSingleUpdate(LocationManager.GPS_PROVIDER,
+                        loc -> runOnUiThread(() ->
+                                showPlaceForm(null, loc.getLatitude(),
+                                        loc.getLongitude())),
+                        getMainLooper());
+                // Fall back to last known if GPS is slow.
+                Location last = lm.getLastKnownLocation(
+                        LocationManager.GPS_PROVIDER);
+                if (last == null) last = lm.getLastKnownLocation(
+                        LocationManager.NETWORK_PROVIDER);
+                if (last != null
+                        && System.currentTimeMillis() - last.getTime() < 120000) {
+                    showPlaceForm(null, last.getLatitude(), last.getLongitude());
+                }
+            } catch (SecurityException e) {
+                toast("Location permission is needed for this.");
+            }
+        });
+    }
+
+    private void showSearchPlace() {
+        EditText input = new EditText(this);
+        input.setHint("e.g. Bestlink College, Quezon City");
+        input.setSingleLine(true);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(22), dp(8), dp(22), 0);
+        box.addView(input);
+        box.addView(label("Search uses OpenStreetMap and needs "
+                + "internet once, while saving.", 13, false, cInkSoft));
+        new AlertDialog.Builder(this)
+                .setTitle("Search by place name")
+                .setView(box)
+                .setPositiveButton("Search", (d, w) -> {
+                    String q = input.getText().toString().trim();
+                    if (!q.isEmpty()) searchPlace(q);
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void searchPlace(String query) {
+        toast("Searching\u2026");
+        bg.execute(() -> {
+            try {
+                String url = "https://nominatim.openstreetmap.org/search"
+                        + "?format=json&limit=6&q="
+                        + URLEncoder.encode(query, "UTF-8");
+                HttpURLConnection conn = (HttpURLConnection)
+                        new URL(url).openConnection();
+                conn.setRequestProperty("User-Agent",
+                        OfflineMaps.USER_AGENT);
+                conn.setConnectTimeout(8000);
+                conn.setReadTimeout(8000);
+                StringBuilder sb = new StringBuilder();
+                try (BufferedReader br = new BufferedReader(
+                        new InputStreamReader(conn.getInputStream()))) {
+                    String line;
+                    while ((line = br.readLine()) != null) sb.append(line);
+                }
+                JSONArray arr = new JSONArray(sb.toString());
+                runOnUiThread(() -> {
+                    if (arr.length() == 0) {
+                        toast("No place found. Try adding the city, "
+                                + "or pin it on the map.");
+                        return;
+                    }
+                    String[] names = new String[arr.length()];
+                    double[] lats = new double[arr.length()];
+                    double[] lons = new double[arr.length()];
+                    for (int i = 0; i < arr.length(); i++) {
+                        JSONObject o = arr.optJSONObject(i);
+                        names[i] = o.optString("display_name");
+                        lats[i] = o.optDouble("lat");
+                        lons[i] = o.optDouble("lon");
+                    }
+                    new AlertDialog.Builder(this)
+                            .setTitle("Choose the place")
+                            .setItems(names, (d, which) ->
+                                    showPlaceForm(null, lats[which],
+                                            lons[which]))
+                            .show();
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> toast("Search failed \u2014 check "
+                        + "your internet, or pin the place on the map."));
+            }
+        });
+    }
+
+    private void showMapPicker(Store.Place existing) {
+        FrameLayout overlay = new FrameLayout(this);
+        overlay.setBackgroundColor(cBg);
+        MapView map = new MapView(this, dark);
+        map.setRadiusM(existing != null ? existing.radiusM
+                : store.defaultRadius());
+        if (existing != null) map.centerOn(existing.lat, existing.lon, 16);
+        overlay.addView(map, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.VERTICAL);
+        top.setBackground(rounded(cSurface, 18));
+        top.setPadding(dp(16), dp(12), dp(16), dp(12));
+        top.addView(label("Drag the map so the pin sits on your stop",
+                16, true, cInk));
+        TextView coords = label("", 13, false, cInkSoft);
+        top.addView(coords);
+        FrameLayout.LayoutParams topLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        topLp.setMargins(dp(14), dp(14), dp(14), 0);
+        overlay.addView(top, topLp);
+        map.setListener((lat, lon) -> coords.setText(String.format(
+                Locale.US, "%.5f, %.5f", lat, lon)));
+        coords.setText(String.format(Locale.US, "%.5f, %.5f",
+                map.centerLat(), map.centerLon()));
+
+        LinearLayout bottom = new LinearLayout(this);
+        bottom.setOrientation(LinearLayout.HORIZONTAL);
+        TextView cancel = label("Cancel", 16, true, cAccent);
+        cancel.setGravity(Gravity.CENTER);
+        cancel.setBackground(rounded(cSurface, 16));
+        cancel.setPadding(dp(16), dp(14), dp(16), dp(14));
+        TextView use = label("Use this spot", 16, true, Color.WHITE);
+        use.setGravity(Gravity.CENTER);
+        use.setBackground(rounded(cAccent, 16));
+        use.setPadding(dp(16), dp(14), dp(16), dp(14));
+        LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        bl.rightMargin = dp(10);
+        bottom.addView(cancel, bl);
+        bottom.addView(use, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        FrameLayout.LayoutParams botLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        botLp.gravity = Gravity.BOTTOM;
+        botLp.setMargins(dp(14), 0, dp(14), dp(18));
+        overlay.addView(bottom, botLp);
+
+        pageHost.addView(overlay, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        cancel.setOnClickListener(v -> pageHost.removeView(overlay));
+        use.setOnClickListener(v -> {
+            double lat = map.centerLat(), lon = map.centerLon();
+            pageHost.removeView(overlay);
+            showPlaceForm(existing, lat, lon);
+        });
+    }
+
+    private void showEditPlace(Store.Place p) {
+        String[] options = {"Rename / change radius",
+                "Move pin on the map", "Download offline map",
+                "Delete place"};
+        new AlertDialog.Builder(this)
+                .setTitle(p.name)
+                .setItems(options, (d, which) -> {
+                    if (which == 0) showPlaceForm(p, p.lat, p.lon);
+                    else if (which == 1) showMapPicker(p);
+                    else if (which == 2) {
+                        confirmOfflineDownload(p.id, p.name, p.lat, p.lon);
+                    }
+                    else new AlertDialog.Builder(this)
+                            .setTitle("Delete " + p.name + "?")
+                            .setMessage("Trips to this place will no "
+                                    + "longer be available.")
+                            .setPositiveButton("Delete", (dd, w) -> {
+                                List<Store.Place> list = store.places();
+                                list.removeIf(x -> x.id == p.id);
+                                store.savePlaces(list);
+                                showTab(0);
+                            })
+                            .setNegativeButton("Cancel", null)
+                            .show();
+                })
+                .show();
+    }
+
+    /** Name + radius form; existing==null creates a new place. */
+    private void showPlaceForm(Store.Place existing, double lat, double lon) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(22), dp(8), dp(22), 0);
+        EditText name = new EditText(this);
+        name.setHint("Place name (e.g. School)");
+        name.setSingleLine(true);
+        if (existing != null) name.setText(existing.name);
+        box.addView(name);
+        box.addView(label(String.format(Locale.US,
+                "Coordinates: %.5f, %.5f", lat, lon), 13, false, cInkSoft));
+
+        double[] radius = {existing != null ? existing.radiusM
+                : store.defaultRadius()};
+        TextView radiusLabel = label("", 15, true, cInk);
+        radiusLabel.setPadding(0, dp(14), 0, 0);
+        box.addView(radiusLabel);
+        Runnable updateLabel = () -> radiusLabel.setText(
+                "Wake me within " + Geo.formatDistance(radius[0]));
+        updateLabel.run();
+
+        LinearLayout presets = new LinearLayout(this);
+        presets.setOrientation(LinearLayout.HORIZONTAL);
+        presets.setPadding(0, dp(8), 0, 0);
+        SeekBar slider = new SeekBar(this);
+        slider.setMax(4900);
+        slider.setProgress((int) radius[0] - 100);
+        for (double preset : new double[]{300, 500, 1000}) {
+            TextView chip = label(Geo.formatDistance(preset), 14, true,
+                    cAccent);
+            chip.setGravity(Gravity.CENTER);
+            chip.setBackground(rounded(dark ? 0xFF2C2C2E : 0xFFE9F2FF, 20));
+            chip.setPadding(dp(14), dp(8), dp(14), dp(8));
+            LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            cl.rightMargin = dp(8);
+            presets.addView(chip, cl);
+            chip.setOnClickListener(v -> {
+                radius[0] = preset;
+                slider.setProgress((int) preset - 100);
+                updateLabel.run();
+            });
+        }
+        box.addView(presets);
+        slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar s, int p,
+                                                    boolean user) {
+                radius[0] = Geo.clampRadius(p + 100);
+                updateLabel.run();
+            }
+            @Override public void onStartTrackingTouch(SeekBar s) {}
+            @Override public void onStopTrackingTouch(SeekBar s) {}
+        });
+        box.addView(slider);
+        box.addView(label("Bigger radius wakes you earlier \u2014 good "
+                + "for fast rides. 500 m suits most jeepney and bus trips.",
+                13, false, cInkSoft));
+
+        new AlertDialog.Builder(this)
+                .setTitle(existing == null ? "Save place" : "Edit place")
+                .setView(box)
+                .setPositiveButton("Save", (d, w) -> {
+                    String n = name.getText().toString().trim();
+                    if (n.isEmpty()) n = "My stop";
+                    List<Store.Place> list = store.places();
+                    if (existing == null) {
+                        list.add(new Store.Place(
+                                System.currentTimeMillis(), n, lat, lon,
+                                radius[0]));
+                    } else {
+                        for (Store.Place p : list) {
+                            if (p.id == existing.id) {
+                                p.name = n; p.lat = lat; p.lon = lon;
+                                p.radiusM = radius[0];
+                            }
+                        }
+                    }
+                    store.savePlaces(list);
+                    toast("Saved " + n + ".");
+                    showTab(0);
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    // ------------------------------------------------------- offline maps
+
+    /**
+     * Show tile count + size estimate BEFORE downloading, then
+     * confirm. Already-downloaded state is stated honestly.
+     */
+    private void confirmOfflineDownload(long placeId, String name,
+                                        double lat, double lon) {
+        toast("Checking offline map\u2026");
+        bg.execute(() -> {
+            OfflineMaps.Coverage cov =
+                    offlineMaps.coverage(placeId, lat, lon);
+            runOnUiThread(() -> {
+                String state;
+                if (cov.complete()) {
+                    state = "Already downloaded: " + cov.totalTiles
+                            + " tiles, "
+                            + OfflineTiles.formatBytes(cov.presentBytes)
+                            + (cov.downloadedAtMs > 0
+                                    ? " ("
+                                    + new SimpleDateFormat("MMM d, yyyy",
+                                            Locale.US).format(
+                                                    new Date(cov
+                                                            .downloadedAtMs))
+                                    + ")"
+                                    : "")
+                            + ". Downloading again only fills gaps.";
+                } else if (cov.presentTiles > 0) {
+                    state = "Partially downloaded: " + cov.presentTiles
+                            + " of " + cov.totalTiles + " tiles ("
+                            + OfflineTiles.formatBytes(cov.presentBytes)
+                            + "). This finishes the rest.";
+                } else {
+                    state = "Not downloaded yet.";
+                }
+                long est = OfflineTiles.estimateBytes(cov.missingTiles());
+                new AlertDialog.Builder(this)
+                        .setTitle("Offline map: " + name)
+                        .setMessage(state + "\n\n"
+                                + OfflineTiles.coverageSummary()
+                                + "\nTiles: " + cov.totalTiles
+                                + " total, " + cov.missingTiles()
+                                + " to download"
+                                + "\nEstimated download: about "
+                                + OfflineTiles.formatBytes(est)
+                                + " (actual size varies)"
+                                + "\n\nDownloads slowly, one tile at "
+                                + "a time, to respect OpenStreetMap. "
+                                + "Wi-Fi is best. Map data \u00A9 "
+                                + "OpenStreetMap contributors.")
+                        .setPositiveButton(cov.complete()
+                                ? "Check for gaps" : "Download",
+                                (d, w) -> startOfflineDownload(
+                                        placeId, name, lat, lon))
+                        .setNegativeButton("Cancel", null)
+                        .show();
+            });
+        });
+    }
+
+    private void startOfflineDownload(long placeId, String name,
+                                      double lat, double lon) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(22), dp(10), dp(22), dp(4));
+        TextView status = label("Starting\u2026", 15, false, cInk);
+        box.addView(status);
+        ProgressBar bar = new ProgressBar(this, null,
+                android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(100);
+        bar.setProgressTintList(ColorStateList.valueOf(0xFF7C3AED));
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(12));
+        blp.topMargin = dp(12);
+        box.addView(bar, blp);
+        boolean[] cancelled = {false};
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Downloading offline map")
+                .setView(box)
+                .setNegativeButton("Cancel download",
+                        (d, w) -> cancelled[0] = true)
+                .setCancelable(false)
+                .show();
+        bg.execute(() -> {
+            OfflineMaps.Result r = offlineMaps.download(placeId, lat, lon,
+                    new OfflineMaps.Progress() {
+                        @Override public void onProgress(int done,
+                                int total, long bytes) {
+                            runOnUiThread(() -> {
+                                bar.setProgress(total == 0 ? 100
+                                        : done * 100 / total);
+                                status.setText(done + " / " + total
+                                        + " tiles \u00B7 "
+                                        + OfflineTiles.formatBytes(bytes));
+                            });
+                        }
+                        @Override public boolean isCancelled() {
+                            return cancelled[0];
+                        }
+                    });
+            runOnUiThread(() -> {
+                dialog.dismiss();
+                if (r.cancelled) {
+                    toast("Download cancelled. Tiles already saved "
+                            + "stay on your phone.");
+                } else if (r.failed > 0) {
+                    toast("Downloaded " + r.downloaded + " tiles; "
+                            + r.failed + " failed (offline?). "
+                            + "Tap again to finish.");
+                } else {
+                    toast("Offline map for " + name + " ready: "
+                            + OfflineTiles.formatBytes(r.bytes)
+                            + ". The trip map now works offline there.");
+                }
+                showTab(currentTab);
+            });
+        });
+    }
+
+    private void confirmDeleteOffline(long placeId, String name,
+                                      double lat, double lon) {
+        new AlertDialog.Builder(this)
+                .setTitle("Delete offline map?")
+                .setMessage("Remove downloaded tiles for " + name
+                        + "? Tiles shared with other downloaded "
+                        + "places are kept.")
+                .setPositiveButton("Delete", (d, w) -> bg.execute(() -> {
+                    long freed = offlineMaps.deletePlace(placeId, lat, lon,
+                            offlineMaps.otherManifestCenters(placeId,
+                                    store.places()));
+                    runOnUiThread(() -> {
+                        toast("Freed " + OfflineTiles.formatBytes(freed)
+                                + ".");
+                        showTab(currentTab);
+                    });
+                }))
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void downloadAroundMe() {
+        withLocation(() -> {
+            double[] lk = lastKnownLatLon();
+            if (lk != null) {
+                confirmOfflineDownload(OfflineMaps.CURRENT_AREA_ID,
+                        "Current area", lk[0], lk[1]);
+                return;
+            }
+            toast("Getting your location\u2026");
+            try {
+                LocationManager lm = (LocationManager)
+                        getSystemService(LOCATION_SERVICE);
+                lm.requestSingleUpdate(LocationManager.GPS_PROVIDER,
+                        loc -> runOnUiThread(() ->
+                                confirmOfflineDownload(
+                                        OfflineMaps.CURRENT_AREA_ID,
+                                        "Current area",
+                                        loc.getLatitude(),
+                                        loc.getLongitude())),
+                        getMainLooper());
+            } catch (SecurityException e) {
+                toast("Location permission is needed for this.");
+            }
+        });
+    }
+
+    /** Settings card: storage total, per-place size + delete. */
+    private void offlineCard(LinearLayout page) {
+        LinearLayout c = card(page);
+        c.addView(label("Offline maps", 17, true, cInk));
+        TextView sub = label("Download map tiles around a place "
+                + "before you ride, and the trip map works fully "
+                + "offline there. " + OfflineTiles.coverageSummary(),
+                14, false, cInkSoft);
+        sub.setPadding(0, dp(3), 0, dp(6));
+        c.addView(sub);
+        TextView total = label("Checking storage\u2026", 15, true, cInk);
+        c.addView(total);
+        LinearLayout rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        c.addView(rows);
+        TextView around = softButton(c, "Download map around me");
+        around.setOnClickListener(v -> downloadAroundMe());
+        TextView deleteAll = softButton(c, "Delete all offline maps");
+        deleteAll.setTextColor(cError);
+        deleteAll.setOnClickListener(v -> new AlertDialog.Builder(this)
+                .setTitle("Delete all offline maps?")
+                .setMessage("Every downloaded and cached map tile "
+                        + "will be removed. Places and trips stay.")
+                .setPositiveButton("Delete all", (d, w) ->
+                        bg.execute(() -> {
+                            long freed = offlineMaps.deleteAll();
+                            runOnUiThread(() -> {
+                                toast("Freed "
+                                        + OfflineTiles.formatBytes(freed)
+                                        + ".");
+                                showTab(3);
+                            });
+                        }))
+                .setNegativeButton("Cancel", null)
+                .show());
+        bg.execute(() -> {
+            long totalBytes = offlineMaps.totalBytes();
+            int files = offlineMaps.totalTileFiles();
+            List<Store.Place> places = store.places();
+            List<String> lines = new ArrayList<>();
+            List<long[]> ids = new ArrayList<>();
+            List<double[]> centers = new ArrayList<>();
+            for (Store.Place p : places) {
+                OfflineMaps.Coverage cov =
+                        offlineMaps.coverage(p.id, p.lat, p.lon);
+                lines.add(p.name + " \u00B7 "
+                        + (cov.complete() ? "downloaded"
+                                : cov.presentTiles > 0
+                                        ? cov.presentTiles + "/"
+                                                + cov.totalTiles + " tiles"
+                                        : "not downloaded")
+                        + " \u00B7 "
+                        + OfflineTiles.formatBytes(cov.presentBytes));
+                ids.add(new long[]{p.id});
+                centers.add(new double[]{p.lat, p.lon});
+            }
+            double[] cur = offlineMaps.currentAreaCenter();
+            if (cur != null) {
+                OfflineMaps.Coverage cov = offlineMaps.coverage(
+                        OfflineMaps.CURRENT_AREA_ID, cur[0], cur[1]);
+                lines.add("Current area \u00B7 "
+                        + (cov.complete() ? "downloaded"
+                                : cov.presentTiles + "/"
+                                        + cov.totalTiles + " tiles")
+                        + " \u00B7 "
+                        + OfflineTiles.formatBytes(cov.presentBytes));
+                ids.add(new long[]{OfflineMaps.CURRENT_AREA_ID});
+                centers.add(cur);
+            }
+            runOnUiThread(() -> {
+                total.setText("Storage used: "
+                        + OfflineTiles.formatBytes(totalBytes)
+                        + " (" + files + " tiles)");
+                for (int i = 0; i < lines.size(); i++) {
+                    final long pid = ids.get(i)[0];
+                    final double[] center = centers.get(i);
+                    final String line = lines.get(i);
+                    LinearLayout row = new LinearLayout(this);
+                    row.setOrientation(LinearLayout.HORIZONTAL);
+                    row.setGravity(Gravity.CENTER_VERTICAL);
+                    row.setPadding(0, dp(6), 0, dp(6));
+                    row.addView(label(line, 14, false, cInk),
+                            new LinearLayout.LayoutParams(0,
+                                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                                    1f));
+                    TextView del = label("Delete", 14, true, cError);
+                    del.setPadding(dp(10), dp(6), dp(2), dp(6));
+                    String nm = line.split(" \u00B7 ")[0];
+                    del.setOnClickListener(v -> confirmDeleteOffline(
+                            pid, nm, center[0], center[1]));
+                    row.addView(del);
+                    rows.addView(row);
+                }
+                if (lines.isEmpty()) {
+                    rows.addView(label("No saved places yet.",
+                            14, false, cInkSoft));
+                }
+            });
+        });
+    }
+
+    // ------------------------------------------------------------ trip
+
+    private void buildTrip(LinearLayout page) {
+        header(page, "Trip", null);
+        LinearLayout c = card(page);
+        mascot = new MiniMascotView(this);
+        c.addView(mascot, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(110)));
+        tripStatus = label("", 16, false, cInk);
+        tripStatus.setGravity(Gravity.CENTER);
+        tripStatus.setPadding(dp(8), dp(6), dp(8), dp(4));
+        c.addView(tripStatus);
+        // Live stats: distance / speed / ETA ("--" when unknown)
+        LinearLayout stats = new LinearLayout(this);
+        stats.setOrientation(LinearLayout.HORIZONTAL);
+        stats.setPadding(0, dp(8), 0, 0);
+        tripDistVal = statColumn(stats, "Distance");
+        tripSpeedVal = statColumn(stats, "Speed");
+        tripEtaVal = statColumn(stats, "ETA");
+        c.addView(stats);
+        // "Getting close" progress, start distance -> wake radius
+        tripProgressLabel = label("Getting close", 13, true, cInkSoft);
+        tripProgressLabel.setPadding(dp(2), dp(14), 0, dp(4));
+        c.addView(tripProgressLabel);
+        tripProgress = new ProgressBar(this, null,
+                android.R.attr.progressBarStyleHorizontal);
+        tripProgress.setMax(100);
+        tripProgress.setProgress(0);
+        tripProgress.setProgressTintList(
+                ColorStateList.valueOf(0xFF7C3AED));
+        tripProgress.setProgressBackgroundTintList(ColorStateList
+                .valueOf(dark ? 0xFF2C2C2E : 0xFFE5E0F5));
+        c.addView(tripProgress, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(10)));
+        tripUiActive = TripState.get().active;
+        buildTripMap(page);
+        refreshTrip();
+
+        TripState st = TripState.get();
+        if (st.active) {
+            TextView share = softButton(page, "Share trip snapshot");
+            share.setOnClickListener(v -> shareTrip());
+            TextView shareHint = label("Sends your location, distance "
+                    + "and ETA right now \u2014 a one-time snapshot, "
+                    + "not live tracking.", 13, false, cInkSoft);
+            shareHint.setPadding(dp(4), dp(8), dp(4), 0);
+            page.addView(shareHint);
+            TextView cancel = softButton(page, "Cancel trip");
+            cancel.setTextColor(cError);
+            cancel.setOnClickListener(v -> new AlertDialog.Builder(this)
+                    .setTitle("Cancel this trip?")
+                    .setMessage("You will not be woken at "
+                            + st.placeName + ".")
+                    .setPositiveButton("Cancel trip", (d, w) -> {
+                        TripService.send(this, TripService.ACTION_STOP);
+                        showTab(0);
+                    })
+                    .setNegativeButton("Keep trip", null)
+                    .show());
+            TextView hint = label("You can lock your phone or use other "
+                    + "apps. The trip keeps running and the wake screen "
+                    + "appears over your lock screen.",
+                    13, false, cInkSoft);
+            hint.setPadding(dp(4), dp(14), dp(4), 0);
+            page.addView(hint);
+        } else {
+            TextView go = primaryButton(page, "Choose a place");
+            go.setOnClickListener(v -> showTab(0));
+        }
+        batteryCard(page);
+    }
+
+    private TextView statColumn(LinearLayout row, String name) {
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setGravity(Gravity.CENTER);
+        TextView value = label("--", 19, true, cInk);
+        value.setGravity(Gravity.CENTER);
+        col.addView(value);
+        TextView cap = label(name, 12, false, cInkSoft);
+        cap.setGravity(Gravity.CENTER);
+        col.addView(cap);
+        row.addView(col, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        return value;
+    }
+
+    private void shareTrip() {
+        TripState st = TripState.get();
+        if (!st.active) return;
+        if (Double.isNaN(st.userLat) || st.distanceM < 0) {
+            toast("Waiting for GPS \u2014 try sharing again in "
+                    + "a few seconds.");
+            return;
+        }
+        String time = new SimpleDateFormat("h:mm a", Locale.US)
+                .format(new Date());
+        String text = TripLogic.shareText(st.placeName, st.distanceM,
+                st.radiusM, st.speedMps, st.userLat, st.userLon, time);
+        Intent send = new Intent(Intent.ACTION_SEND);
+        send.setType("text/plain");
+        send.putExtra(Intent.EXTRA_SUBJECT,
+                "My ZiiJHayWake trip to " + st.placeName);
+        send.putExtra(Intent.EXTRA_TEXT, text);
+        startActivity(Intent.createChooser(send, "Share trip snapshot"));
+    }
+
+    /** Destination for the Trip map: active trip, else first place. */
+    private Store.Place tripMapPlace() {
+        TripState st = TripState.get();
+        if (st.active) {
+            Store.Place p = store.placeById(st.placeId);
+            if (p != null) return p;
+        }
+        List<Store.Place> all = store.places();
+        return all.isEmpty() ? null : all.get(0);
+    }
+
+    private double[] lastKnownLatLon() {
+        if (!hasLocationPermission()) return null;
+        try {
+            LocationManager lm = (LocationManager)
+                    getSystemService(LOCATION_SERVICE);
+            Location loc = lm.getLastKnownLocation(
+                    LocationManager.GPS_PROVIDER);
+            if (loc == null) loc = lm.getLastKnownLocation(
+                    LocationManager.NETWORK_PROVIDER);
+            if (loc != null) return new double[]{
+                    loc.getLatitude(), loc.getLongitude()};
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    private void seedMap(MapView map) {
+        map.setRouteListener((road, distM, durS, cached, route) -> {
+            routeKnown = true;
+            roadRoute = road;
+            roadDistanceM = distM;
+            roadDurationS = durS;
+            routeCached = cached;
+            if (route != null
+                    && route.fetchedAtMs != currentRouteFetchedAt) {
+                // New (or rerouted) route: restart turn progression.
+                currentRouteFetchedAt = route.fetchedAtMs;
+                navStepIndex = -1;
+                announcer.reset();
+            }
+            currentRoute = road ? route : null;
+            paintRouteLabels();
+            refreshTripEta();
+            updateNav();
+        });
+        Store.Place p = tripMapPlace();
+        if (p != null) map.setTripMarkers(p.lat, p.lon, p.radiusM);
+        else map.setTripMarkers(Double.NaN, Double.NaN, 500);
+        TripState st = TripState.get();
+        if (!Double.isNaN(st.userLat)) {
+            navUserLat = st.userLat; navUserLon = st.userLon;
+            map.setUserLocation(st.userLat, st.userLon);
+        } else {
+            double[] lk = lastKnownLatLon();
+            if (lk != null) {
+                navUserLat = lk[0]; navUserLon = lk[1];
+                map.setUserLocation(lk[0], lk[1]);
+            } else if (p != null) map.centerOn(p.lat, p.lon, 15);
+        }
+        map.fitTrip();
+    }
+
+    private void buildTripMap(LinearLayout page) {
+        tripNavBanner = buildNavBanner();
+        fillNavBanner(tripNavBanner, false);
+        LinearLayout.LayoutParams nbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        nbLp.topMargin = dp(12);
+        page.addView(tripNavBanner, nbLp);
+
+        FrameLayout frame = new FrameLayout(this);
+        frame.setBackground(rounded(cSurface, 18));
+        frame.setClipToOutline(true);
+        LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(270));
+        flp.topMargin = dp(12);
+        page.addView(frame, flp);
+
+        tripMap = new MapView(this, dark);
+        tripMapFollow = true;
+        frame.addView(tripMap, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        seedMap(tripMap);
+        updateNav();
+        tripMap.setOnTap(this::showFullMap);
+        tripMap.setOnUserPan(() -> {
+            tripMapFollow = false;
+            if (tripRecenter != null) {
+                tripRecenter.setVisibility(View.VISIBLE);
+            }
+        });
+
+        tripRecenter = label("Recenter", 14, true, Color.WHITE);
+        tripRecenter.setGravity(Gravity.CENTER);
+        tripRecenter.setBackground(rounded(0xE67C3AED, 20));
+        tripRecenter.setPadding(dp(14), dp(8), dp(14), dp(8));
+        tripRecenter.setVisibility(View.GONE);
+        FrameLayout.LayoutParams rlp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        rlp.gravity = Gravity.TOP | Gravity.END;
+        rlp.setMargins(0, dp(10), dp(10), 0);
+        frame.addView(tripRecenter, rlp);
+        tripRecenter.setOnClickListener(v -> {
+            tripMapFollow = true;
+            tripRecenter.setVisibility(View.GONE);
+            if (tripMap != null) tripMap.fitTrip();
+        });
+
+        tripMapHint = label("Tap the map to enlarge. Finding a "
+                + "road route to your stop\u2026 Drag or pinch to "
+                + "explore \u2014 Recenter brings both of you back.",
+                13, false, cInkSoft);
+        tripMapHint.setPadding(dp(4), dp(8), dp(4), 0);
+        page.addView(tripMapHint);
+        paintRouteLabels();
+
+        // Idle: one fresh fix so the blue dot is real, not stale.
+        if (!TripState.get().active && hasLocationPermission()) {
+            try {
+                LocationManager lm = (LocationManager)
+                        getSystemService(LOCATION_SERVICE);
+                lm.requestSingleUpdate(LocationManager.GPS_PROVIDER,
+                        new LocationListener() {
+                            @Override public void onLocationChanged(
+                                    Location loc) {
+                                if (currentTab == 1 && tripMap != null) {
+                                    navUserLat = loc.getLatitude();
+                                    navUserLon = loc.getLongitude();
+                                    tripMap.setUserLocation(
+                                            loc.getLatitude(),
+                                            loc.getLongitude());
+                                    if (tripMapFollow) tripMap.fitTrip();
+                                    updateNav();
+                                }
+                            }
+                            @Override public void onStatusChanged(
+                                    String p, int st, Bundle b) {}
+                            @Override public void onProviderEnabled(
+                                    String p) {}
+                            @Override public void onProviderDisabled(
+                                    String p) {}
+                        }, null);
+            } catch (Exception ignored) {}
+        }
+    }
+
+    private void showFullMap() {
+        fullDialog = new Dialog(this);
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(cBg);
+        fullMap = new MapView(this, dark);
+        fullFollow = true;
+        root.addView(fullMap, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        seedMap(fullMap);
+        fullMap.setOnUserPan(() -> {
+            fullFollow = false;
+            paintFollowBtn();
+        });
+
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(dp(12), dp(12), dp(12), 0);
+        TextView close = mapChip("Close");
+        close.setOnClickListener(v -> fullDialog.dismiss());
+        bar.addView(close);
+        fullFollowBtn = mapChip("");
+        paintFollowBtn();
+        fullFollowBtn.setOnClickListener(v -> {
+            fullFollow = !fullFollow;
+            paintFollowBtn();
+            if (fullFollow && fullMap != null) fullMap.fitTrip();
+        });
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp.leftMargin = dp(10);
+        bar.addView(fullFollowBtn, blp);
+        TextView recenter = mapChip("Recenter");
+        recenter.setOnClickListener(v -> {
+            fullFollow = true;
+            paintFollowBtn();
+            if (fullMap != null) fullMap.fitTrip();
+        });
+        LinearLayout.LayoutParams rlp2 = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        rlp2.leftMargin = dp(10);
+        bar.addView(recenter, rlp2);
+        root.addView(bar, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        fullNavBanner = buildNavBanner();
+        fillNavBanner(fullNavBanner, true);
+        FrameLayout.LayoutParams nbLp2 = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        nbLp2.gravity = Gravity.TOP;
+        nbLp2.setMargins(dp(12), dp(64), dp(12), 0);
+        root.addView(fullNavBanner, nbLp2);
+
+        fullRouteLabel = label("Finding a road route\u2026",
+                14, true, Color.WHITE);
+        fullRouteLabel.setBackground(rounded(0xE67C3AED, 20));
+        fullRouteLabel.setPadding(dp(14), dp(8), dp(14), dp(8));
+        FrameLayout.LayoutParams flp2 = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        flp2.gravity = Gravity.BOTTOM | Gravity.START;
+        flp2.setMargins(dp(12), 0, dp(12), dp(36));
+        root.addView(fullRouteLabel, flp2);
+        paintRouteLabels();
+
+        fullDialog.setContentView(root);
+        Window win = fullDialog.getWindow();
+        if (win != null) {
+            win.setLayout(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT);
+        }
+        fullDialog.setOnDismissListener(d -> {
+            fullMap = null;
+            fullRouteLabel = null;
+            fullNavBanner = null;
+            fullNavArrow = null;
+            fullNavDist = fullNavText = fullNavSub = null;
+            fullDialog = null;
+        });
+        fullDialog.show();
+        updateNav();
+        if (fullMap != null) fullMap.fitTrip();
+    }
+
+    private TextView mapChip(String text) {
+        TextView b = label(text, 15, true, Color.WHITE);
+        b.setGravity(Gravity.CENTER);
+        b.setBackground(rounded(0xE67C3AED, 20));
+        b.setPadding(dp(16), dp(9), dp(16), dp(9));
+        return b;
+    }
+
+    private void paintFollowBtn() {
+        if (fullFollowBtn != null) {
+            fullFollowBtn.setText(fullFollow
+                    ? "Follow: On" : "Follow: Off");
+        }
+    }
+
+    /** Honest route wording: road route vs straight guide. */
+    private void paintRouteLabels() {
+        if (roadRoute && roadDistanceM > 0) {
+            String road = Geo.formatDistance(roadDistanceM)
+                    + (roadDurationS > 0
+                            ? " \u00B7 " + Geo.formatEta(
+                                    Math.round(roadDurationS))
+                                    + " by road"
+                            : "");
+            if (tripMapHint != null) {
+                tripMapHint.setText("Tap the map to enlarge. The "
+                        + "violet line follows the road to your stop "
+                        + "(" + road + ", "
+                        + (routeCached ? "cached road route"
+                                : "route by OSRM")
+                        + "). Driving-route guide \u2014 jeep/bus "
+                        + "may take a slightly different road. Drag "
+                        + "or pinch to explore \u2014 Recenter "
+                        + "brings both of you back.");
+            }
+            if (fullRouteLabel != null) {
+                fullRouteLabel.setText((routeCached
+                        ? "Cached road route \u00B7 "
+                        : "Road route \u00B7 ") + road + " (OSRM)");
+            }
+        } else if (!routeKnown) {
+            // Still looking; keep the finding wording. The map
+            // reports again once it knows road vs offline.
+        } else {
+            if (tripMapHint != null) {
+                tripMapHint.setText("Tap the map to enlarge. No road "
+                        + "route right now, so the dashed violet line "
+                        + "is a straight guide (offline) pointing at "
+                        + "your stop. Drag or pinch to explore "
+                        + "\u2014 Recenter brings both of you back.");
+            }
+            if (fullRouteLabel != null) {
+                fullRouteLabel.setText("straight guide (offline)");
+            }
+        }
+    }
+
+    /** ETA stat: road time from OSRM when we have a road route. */
+    private void refreshTripEta() {
+        TripState st = TripState.get();
+        if (tripEtaVal == null || currentTab != 1 || !st.active) return;
+        if (st.distanceM < 0) {
+            tripEtaVal.setText("--");
+        } else if (st.distanceM <= st.radiusM) {
+            tripEtaVal.setText("at your stop");
+        } else if (roadRoute && roadDurationS > 0) {
+            tripEtaVal.setText(Geo.formatEta(Math.round(roadDurationS)));
+        } else {
+            tripEtaVal.setText(TripLogic.formatEtaOrDash(st.distanceM,
+                    st.radiusM, st.speedMps));
+        }
+    }
+
+    // ------------------------------------------------- turn-by-turn
+
+    /** Next-turn banner (violet card); tap opens the steps list. */
+    private LinearLayout buildNavBanner() {
+        LinearLayout banner = new LinearLayout(this);
+        banner.setOrientation(LinearLayout.HORIZONTAL);
+        banner.setGravity(Gravity.CENTER_VERTICAL);
+        banner.setBackground(rounded(0xFF7C3AED, 18));
+        banner.setPadding(dp(14), dp(10), dp(14), dp(10));
+        banner.setVisibility(View.GONE);
+        banner.setOnClickListener(v -> showStepsList());
+        return banner;
+    }
+
+    private void fillNavBanner(LinearLayout banner, boolean full) {
+        ArrowView arrow = new ArrowView(this);
+        banner.addView(arrow, new LinearLayout.LayoutParams(
+                dp(48), dp(48)));
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.setPadding(dp(10), 0, 0, 0);
+        TextView dist = label("", 22, true, Color.WHITE);
+        TextView text = label("", 16, true, Color.WHITE);
+        TextView sub = label("", 12, false, 0xFFE9E4FF);
+        texts.addView(dist);
+        texts.addView(text);
+        texts.addView(sub);
+        banner.addView(texts, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView tap = label("Steps", 13, true, Color.WHITE);
+        tap.setBackground(rounded(0x33FFFFFF, 14));
+        tap.setPadding(dp(10), dp(6), dp(10), dp(6));
+        banner.addView(tap);
+        if (full) {
+            fullNavArrow = arrow; fullNavDist = dist;
+            fullNavText = text; fullNavSub = sub;
+        } else {
+            tripNavArrow = arrow; tripNavDist = dist;
+            tripNavText = text; tripNavSub = sub;
+        }
+    }
+
+    /**
+     * Recompute the next turn from the latest existing GPS fix
+     * (no extra polling) and paint both banners + voice.
+     */
+    private void updateNav() {
+        boolean show = currentRoute != null
+                && !currentRoute.steps.isEmpty()
+                && !Double.isNaN(navUserLat);
+        if (!show) {
+            if (tripNavBanner != null) {
+                tripNavBanner.setVisibility(View.GONE);
+            }
+            if (fullNavBanner != null) {
+                fullNavBanner.setVisibility(View.GONE);
+            }
+            navState = null;
+            return;
+        }
+        navState = NavLogic.navigate(currentRoute, navUserLat,
+                navUserLon, navStepIndex);
+        if (navState.stepIndex >= 0) navStepIndex = navState.stepIndex;
+        if (navState.stepIndex < 0
+                || navState.stepIndex >= currentRoute.steps.size()) {
+            if (tripNavBanner != null) {
+                tripNavBanner.setVisibility(View.GONE);
+            }
+            if (fullNavBanner != null) {
+                fullNavBanner.setVisibility(View.GONE);
+            }
+            return;
+        }
+        RouteLogic.Step step = currentRoute.steps.get(navState.stepIndex);
+        String dist = navState.arrived ? "Arriving"
+                : navState.distanceToTurnM < 30 ? "Now"
+                : Geo.formatDistance(navState.distanceToTurnM);
+        String sub = (routeCached ? "Cached route \u00B7 " : "")
+                + (navState.offRouteM > NavLogic.OffRouteDetector
+                        .THRESHOLD_M
+                        ? "Off route \u00B7 rerouting when online"
+                        : "Driving-route guide for jeep/bus roads")
+                + " \u00B7 tap for all steps";
+        paintNavBanner(tripNavBanner, tripNavArrow, tripNavDist,
+                tripNavText, tripNavSub, step, dist, sub);
+        paintNavBanner(fullNavBanner, fullNavArrow, fullNavDist,
+                fullNavText, fullNavSub, step, dist, sub);
+        maybeSpeakTurn(step);
+    }
+
+    private void paintNavBanner(LinearLayout banner, ArrowView arrow,
+                                TextView distV, TextView textV,
+                                TextView subV, RouteLogic.Step step,
+                                String dist, String sub) {
+        if (banner == null) return;
+        banner.setVisibility(View.VISIBLE);
+        if (arrow != null) {
+            arrow.setArrow(NavLogic.arrowFor(step), Color.WHITE);
+        }
+        if (distV != null) distV.setText(dist);
+        if (textV != null) textV.setText(NavLogic.instruction(step));
+        if (subV != null) subV.setText(sub);
+    }
+
+    private void showStepsList() {
+        if (currentRoute == null || currentRoute.steps.isEmpty()) {
+            toast("No road route yet \u2014 steps appear when a "
+                    + "route is available.");
+            return;
+        }
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(8), dp(18), dp(8));
+        box.addView(label("Driving-route guide (OSRM) \u2014 "
+                + "jeep/bus may take a slightly different road."
+                + (routeCached ? " Showing the cached route." : ""),
+                13, false, cInkSoft));
+        for (int i = 0; i < currentRoute.steps.size(); i++) {
+            RouteLogic.Step step = currentRoute.steps.get(i);
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(0, dp(7), 0, dp(7));
+            ArrowView arrow = new ArrowView(this);
+            boolean next = navState != null && i == navState.stepIndex;
+            arrow.setArrow(NavLogic.arrowFor(step),
+                    next ? 0xFF7C3AED : cInkSoft);
+            row.addView(arrow, new LinearLayout.LayoutParams(
+                    dp(36), dp(36)));
+            LinearLayout texts = new LinearLayout(this);
+            texts.setOrientation(LinearLayout.VERTICAL);
+            texts.setPadding(dp(10), 0, 0, 0);
+            texts.addView(label(NavLogic.instruction(step), 15, next,
+                    next ? 0xFF7C3AED : cInk));
+            String detail = "arrive".equals(step.type)
+                    ? "Your stop"
+                    : "then " + Geo.formatDistance(step.distanceM);
+            if (next && navState != null) {
+                detail = Geo.formatDistance(navState.distanceToTurnM)
+                        + " away \u00B7 " + detail;
+            }
+            texts.addView(label(detail, 13, false, cInkSoft));
+            row.addView(texts, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            box.addView(row);
+        }
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(box);
+        new AlertDialog.Builder(this)
+                .setTitle("Turn by turn")
+                .setView(scroll)
+                .setPositiveButton("Close", null)
+                .show();
+    }
+
+    // Voice guidance: opt-in, English TTS, follows wake alert
+    // (Vibration-only stays silent), stops when the trip ends.
+    private void maybeSpeakTurn(RouteLogic.Step step) {
+        if (!store.voiceGuidance() || !TripState.get().active) return;
+        if (!store.soundEnabled()) return;
+        if (navState == null) return;
+        int level = announcer.onNav(navState.stepIndex,
+                navState.distanceToTurnM);
+        if (level == 0) return;
+        speak(NavLogic.spoken(step, level, navState.distanceToTurnM));
+    }
+
+    private void speak(String text) {
+        if (tts == null) {
+            tts = new TextToSpeech(this, status -> {
+                ttsReady = status == TextToSpeech.SUCCESS;
+                if (ttsReady) {
+                    tts.setLanguage(Locale.US);
+                    tts.speak(text, TextToSpeech.QUEUE_ADD, null,
+                            "wake-nav");
+                }
+            });
+        } else if (ttsReady) {
+            tts.speak(text, TextToSpeech.QUEUE_ADD, null, "wake-nav");
+        }
+    }
+
+    private void stopVoice() {
+        if (tts != null) tts.stop();
+    }
+
+    private void refreshTrip() {
+        TripState st = TripState.get();
+        if (!Double.isNaN(st.userLat)) {
+            navUserLat = st.userLat; navUserLon = st.userLon;
+            if (tripMap != null && currentTab == 1) {
+                tripMap.setUserLocation(st.userLat, st.userLon);
+                if (tripMapFollow) tripMap.fitTrip();
+            }
+            if (fullMap != null) {
+                fullMap.setUserLocation(st.userLat, st.userLon);
+                if (fullFollow) fullMap.fitTrip();
+            }
+        }
+        updateNav();
+        if (!st.active) {
+            stopVoice();
+            announcer.reset();
+        }
+        if (tripStatus == null || currentTab != 1) return;
+        // Trip started/ended while this tab is open (e.g. auto-start):
+        // rebuild so Share/Cancel buttons match reality.
+        if (tripUiActive != null && tripUiActive != st.active) {
+            showTab(1);
+            return;
+        }
+        if (mascot != null) mascot.setMood(st.active
+                ? MiniMascotView.Mood.TRIP : MiniMascotView.Mood.IDLE);
+        if (!st.active) {
+            tripStatus.setText("No trip running.\nPick a place and tap "
+                    + "\u201CStart trip\u201D before you ride.");
+            if (tripDistVal != null) tripDistVal.setText("--");
+            if (tripSpeedVal != null) tripSpeedVal.setText("--");
+            if (tripEtaVal != null) tripEtaVal.setText("--");
+            if (tripProgress != null) tripProgress.setProgress(0);
+            if (tripProgressLabel != null) {
+                tripProgressLabel.setText("Getting close");
+            }
+            return;
+        }
+        if (tripDistVal != null) {
+            tripDistVal.setText(st.distanceM < 0 ? "--"
+                    : Geo.formatDistance(st.distanceM));
+        }
+        if (tripSpeedVal != null) {
+            tripSpeedVal.setText(TripLogic.formatSpeed(st.speedMps));
+        }
+        refreshTripEta();
+        double frac = TripLogic.progressFraction(st.startDistanceM,
+                st.distanceM, st.radiusM);
+        if (tripProgress != null) {
+            tripProgress.setProgress(frac < 0 ? 0
+                    : (int) Math.round(frac * 100));
+        }
+        if (tripProgressLabel != null) {
+            tripProgressLabel.setText(frac < 0
+                    ? "Getting close \u2014 waiting for GPS"
+                    : "Getting close \u00B7 "
+                            + Math.round(frac * 100) + "%");
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append(st.missed ? "You passed " : "On your way to ")
+                .append(st.placeName).append("\n");
+        if (st.distanceM < 0) {
+            sb.append("Waiting for GPS\u2026");
+        } else {
+            sb.append("Wake within ")
+                    .append(Geo.formatDistance(st.radiusM));
+            if (st.accuracyM > 100) {
+                sb.append("\nGPS is weak right now (accuracy about ")
+                        .append(Geo.formatDistance(st.accuracyM))
+                        .append("). It usually improves outdoors.");
+            }
+            if (st.snoozing) sb.append("\nSnoozed \u2014 alarm again soon.");
+        }
+        tripStatus.setText(sb.toString());
+    }
+
+    private void batteryCard(LinearLayout page) {
+        PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+        boolean exempt = pm.isIgnoringBatteryOptimizations(getPackageName());
+        LinearLayout c = card(page);
+        c.addView(label(exempt ? "Battery: ready"
+                : "Battery: one tap needed", 16, true,
+                exempt ? cGood : cInk));
+        TextView s = label(exempt
+                ? "Android will not put ZiiJHayWake to sleep mid-trip."
+                : "Some phones kill background apps to save battery. "
+                + "Allow ZiiJHayWake to run unrestricted so your "
+                + "wake-up is never missed.", 14, false, cInkSoft);
+        s.setPadding(0, dp(4), 0, 0);
+        c.addView(s);
+        if (!exempt) {
+            TextView b = softButton(c, "Allow unrestricted battery");
+            b.setOnClickListener(v -> {
+                Intent i = new Intent(
+                        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+                i.setData(Uri.parse("package:" + getPackageName()));
+                try { startActivity(i); }
+                catch (Exception e) {
+                    startActivity(new Intent(
+                            Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+                }
+            });
+        }
+    }
+
+    // ------------------------------------------------------------ history
+
+    private void buildHistory(LinearLayout page) {
+        header(page, "History", "Your past trips");
+        historyHost = new LinearLayout(this);
+        historyHost.setOrientation(LinearLayout.VERTICAL);
+        page.addView(historyHost);
+        List<Store.TripRecord> list = store.history();
+        if (list.isEmpty()) {
+            LinearLayout c = card(historyHost);
+            c.addView(label("No trips yet", 17, true, cInk));
+            TextView s = label("Finished trips will appear here, "
+                    + "with how close you were when woken.",
+                    14, false, cInkSoft);
+            s.setPadding(0, dp(4), 0, 0);
+            c.addView(s);
+            return;
+        }
+        // Stats header
+        int woke = 0, missed = 0;
+        double savedM = 0;
+        for (Store.TripRecord r : list) {
+            if ("woke".equals(r.type)) woke++;
+            if ("missed".equals(r.type)) missed++;
+            savedM += TripLogic.estimatedSavedMeters(
+                    r.type, r.radiusM, r.wokeDistanceM);
+        }
+        LinearLayout statsCard = card(historyHost);
+        LinearLayout statsRow = new LinearLayout(this);
+        statsRow.setOrientation(LinearLayout.HORIZONTAL);
+        TextView wokeVal = statColumn(statsRow, "Times woken");
+        wokeVal.setText(String.valueOf(woke));
+        TextView totalVal = statColumn(statsRow, "Total trips");
+        totalVal.setText(String.valueOf(list.size()));
+        TextView missedVal = statColumn(statsRow, "Missed stops");
+        missedVal.setText(String.valueOf(missed));
+        if (missed > 0) missedVal.setTextColor(cError);
+        statsCard.addView(statsRow);
+        TextView saved = label("Estimated distance saved: "
+                + Geo.formatDistance(savedM), 16, true, cInk);
+        saved.setPadding(dp(2), dp(12), 0, 0);
+        statsCard.addView(saved);
+        TextView savedNote = label("Estimate: each wake-up counts as "
+                + "avoiding riding one wake-radius past your stop "
+                + "and coming back (2 \u00D7 radius). Your real "
+                + "saving depends on the route.", 13, false, cInkSoft);
+        savedNote.setPadding(dp(2), dp(3), 0, 0);
+        statsCard.addView(savedNote);
+        SimpleDateFormat fmt = new SimpleDateFormat(
+                "MMM d, yyyy \u00B7 h:mm a", Locale.US);
+        for (Store.TripRecord r : list) {
+            LinearLayout c = card(historyHost);
+            c.addView(label(r.placeName, 17, true, cInk));
+            boolean isMissed = "missed".equals(r.type);
+            String detail = fmt.format(new Date(r.wokeAt)) + " \u00B7 "
+                    + (isMissed
+                    ? "Missed stop" + (r.wokeDistanceM >= 0
+                            ? " \u2014 " + Geo.formatDistance(
+                                    r.wokeDistanceM) + " past it"
+                            : "")
+                    : r.completed
+                    ? "Woke " + (r.wokeDistanceM >= 0
+                    ? Geo.formatDistance(r.wokeDistanceM) + " away"
+                    : "at your stop")
+                    : "Trip cancelled");
+            TextView s = label(detail, 14, false,
+                    isMissed ? cError
+                            : r.completed ? cGood : cInkSoft);
+            s.setPadding(0, dp(3), 0, 0);
+            c.addView(s);
+        }
+        TextView clear = softButton(page, "Clear history");
+        clear.setTextColor(cError);
+        clear.setOnClickListener(v -> new AlertDialog.Builder(this)
+                .setTitle("Clear history?")
+                .setPositiveButton("Clear", (d, w) -> {
+                    store.clearHistory();
+                    showTab(2);
+                })
+                .setNegativeButton("Cancel", null)
+                .show());
+    }
+
+    // ------------------------------------------------------------ settings
+
+    private void buildSettings(LinearLayout page) {
+        header(page, "Settings", null);
+
+        // Wake alert type: Vibration / Sound / Both
+        LinearLayout alertCard = card(page);
+        alertCard.addView(label("Wake alert", 17, true, cInk));
+        TextView alertSub = label("How ZiiJHayWake wakes you at your stop.",
+                14, false, cInkSoft);
+        alertSub.setPadding(0, dp(3), 0, dp(10));
+        alertCard.addView(alertSub);
+        LinearLayout seg = new LinearLayout(this);
+        seg.setOrientation(LinearLayout.HORIZONTAL);
+        seg.setBackground(rounded(dark ? 0xFF2C2C2E : 0xFFEFEFF0, 12));
+        seg.setPadding(dp(3), dp(3), dp(3), dp(3));
+        String[] alertNames = {"Vibration", "Sound", "Both"};
+        TextView[] segBtns = new TextView[3];
+        for (int i = 0; i < 3; i++) {
+            final int idx = i;
+            TextView b = label(alertNames[i], 15, true, cInk);
+            b.setGravity(Gravity.CENTER);
+            b.setPadding(dp(8), dp(9), dp(8), dp(9));
+            b.setOnClickListener(v -> {
+                store.setAlertType(idx);
+                paintSegment(segBtns, idx);
+                toast(idx == Store.ALERT_VIBRATION
+                        ? "Vibration only \u2014 silent wake-up."
+                        : idx == Store.ALERT_SOUND
+                        ? "Sound only."
+                        : "Vibration and sound.");
+            });
+            segBtns[i] = b;
+            seg.addView(b, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        }
+        paintSegment(segBtns, store.alertType());
+        alertCard.addView(seg);
+
+        // Tone + volume (used when sound is on)
+        LinearLayout toneCard = card(page);
+        toneCard.addView(label("Alarm sound", 17, true, cInk));
+        LinearLayout toneRow = new LinearLayout(this);
+        toneRow.setOrientation(LinearLayout.HORIZONTAL);
+        toneRow.setPadding(0, dp(10), 0, 0);
+        String[] tones = {"Bright chime", "Soft chime"};
+        TextView[] toneBtns = new TextView[2];
+        for (int i = 0; i < 2; i++) {
+            final int idx = i;
+            TextView b = label(tones[i], 15, true, cAccent);
+            b.setGravity(Gravity.CENTER);
+            b.setPadding(dp(12), dp(9), dp(12), dp(9));
+            b.setOnClickListener(v -> {
+                store.setToneChoice(idx);
+                paintChips(toneBtns, idx);
+                if (!store.customSoundUri().isEmpty()) {
+                    clearCustomSound();
+                    toast("Using the " + tones[idx] + " again.");
+                    showTab(3);
+                }
+            });
+            toneBtns[i] = b;
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i == 0) lp.rightMargin = dp(8);
+            toneRow.addView(b, lp);
+        }
+        paintChips(toneBtns, store.customSoundUri().isEmpty()
+                ? store.toneChoice() : -1);
+        toneCard.addView(toneRow);
+        TextView volLabel = label("Volume: " + store.volumePercent() + "%",
+                15, false, cInk);
+        volLabel.setPadding(0, dp(12), 0, 0);
+        toneCard.addView(volLabel);
+        SeekBar vol = new SeekBar(this);
+        vol.setMax(90);
+        vol.setProgress(store.volumePercent() - 10);
+        vol.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar s, int p,
+                                                    boolean user) {
+                store.setVolumePercent(p + 10);
+                volLabel.setText("Volume: " + (p + 10) + "%");
+            }
+            @Override public void onStartTrackingTouch(SeekBar s) {}
+            @Override public void onStopTrackingTouch(SeekBar s) {}
+        });
+        toneCard.addView(vol);
+        TextView volNote = label("The alarm starts gentle and grows "
+                + "louder over a few seconds.", 13, false, cInkSoft);
+        toneCard.addView(volNote);
+
+        // Custom wake sound from the phone (SAF, permission kept)
+        TextView customTitle = label("Your own wake sound", 15, true, cInk);
+        customTitle.setPadding(0, dp(16), 0, 0);
+        toneCard.addView(customTitle);
+        boolean hasCustom = !store.customSoundUri().isEmpty();
+        TextView customName = label(hasCustom
+                ? store.customSoundName()
+                : "None chosen \u2014 the chime above is used.",
+                14, false, hasCustom ? cGood : cInkSoft);
+        customName.setPadding(0, dp(3), 0, dp(10));
+        toneCard.addView(customName);
+        LinearLayout customRow = new LinearLayout(this);
+        customRow.setOrientation(LinearLayout.HORIZONTAL);
+        TextView choose = smallButton(customRow,
+                hasCustom ? "Choose a different sound" : "Choose a sound");
+        choose.setOnClickListener(v -> pickCustomSound());
+        TextView preview = smallButton(customRow, "Preview");
+        preview.setOnClickListener(v -> previewSound());
+        toneCard.addView(customRow);
+        if (hasCustom) {
+            TextView reset = softButton(toneCard,
+                    "Reset to built-in chime");
+            reset.setOnClickListener(v -> {
+                clearCustomSound();
+                toast("Back to the built-in chime.");
+                showTab(3);
+            });
+            TextView customNote = label("If the file is deleted or "
+                    + "moved, ZiiJHayWake falls back to the chime "
+                    + "so you are never left silent.",
+                    13, false, cInkSoft);
+            customNote.setPadding(0, dp(8), 0, 0);
+            toneCard.addView(customNote);
+        }
+
+        // Early warning + default radius
+        LinearLayout tripCard = card(page);
+        LinearLayout ewRow = new LinearLayout(this);
+        ewRow.setOrientation(LinearLayout.HORIZONTAL);
+        ewRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout ewTexts = new LinearLayout(this);
+        ewTexts.setOrientation(LinearLayout.VERTICAL);
+        ewTexts.addView(label("Early warning", 17, true, cInk));
+        ewTexts.addView(label("A gentle heads-up at twice your radius: "
+                + "\u201CGetting close.\u201D", 14, false, cInkSoft));
+        ewRow.addView(ewTexts, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Switch ew = new Switch(this);
+        ew.setChecked(store.earlyWarning());
+        ew.setOnCheckedChangeListener((b, checked) ->
+                store.setEarlyWarning(checked));
+        ewRow.addView(ew);
+        tripCard.addView(ewRow);
+
+        TextView drLabel = label("Default wake radius for new places: "
+                + Geo.formatDistance(store.defaultRadius()),
+                15, false, cInk);
+        drLabel.setPadding(0, dp(16), 0, 0);
+        tripCard.addView(drLabel);
+        SeekBar dr = new SeekBar(this);
+        dr.setMax(4900);
+        dr.setProgress((int) store.defaultRadius() - 100);
+        dr.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar s, int p,
+                                                    boolean user) {
+                store.setDefaultRadius(Geo.clampRadius(p + 100));
+                drLabel.setText("Default wake radius for new places: "
+                        + Geo.formatDistance(p + 100));
+            }
+            @Override public void onStartTrackingTouch(SeekBar s) {}
+            @Override public void onStopTrackingTouch(SeekBar s) {}
+        });
+        tripCard.addView(dr);
+
+        // Auto-start: opt-in watch + Quick Settings tile
+        LinearLayout autoCard = card(page);
+        LinearLayout autoRow = new LinearLayout(this);
+        autoRow.setOrientation(LinearLayout.HORIZONTAL);
+        autoRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout autoTexts = new LinearLayout(this);
+        autoTexts.setOrientation(LinearLayout.VERTICAL);
+        autoTexts.addView(label("Auto-start trip", 17, true, cInk));
+        autoTexts.addView(label("Off by default. When on, a visible "
+                + "watch checks your speed about every 30 seconds. "
+                + "If you seem to be riding (over 15 km/h for about "
+                + "a minute), it starts a trip to your last place "
+                + "and notifies you, with a Cancel button. It uses "
+                + "extra battery and can be fooled by GPS in "
+                + "tunnels or heavy traffic \u2014 check the "
+                + "notification when it fires.", 14, false, cInkSoft));
+        autoRow.addView(autoTexts, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Switch autoSwitch = new Switch(this);
+        autoSwitch.setChecked(store.autoStartWatch());
+        autoSwitch.setOnCheckedChangeListener((b, checked) -> {
+            if (checked) enableWatch(autoSwitch);
+            else {
+                store.setAutoStartWatch(false);
+                WatchService.stop(this);
+            }
+        });
+        autoRow.addView(autoSwitch);
+        autoCard.addView(autoRow);
+        TextView tileBtn = softButton(autoCard,
+                "Add Quick Settings tile");
+        tileBtn.setOnClickListener(v -> requestTile());
+        TextView tileNote = label("The \u201CWake trip\u201D tile "
+                + "starts a trip to your last place in one tap, "
+                + "without the watch or its battery cost.",
+                13, false, cInkSoft);
+        tileNote.setPadding(0, dp(8), 0, 0);
+        autoCard.addView(tileNote);
+
+        // Voice guidance toggle (default off)
+        LinearLayout voiceCard = card(page);
+        LinearLayout voiceRow = new LinearLayout(this);
+        voiceRow.setOrientation(LinearLayout.HORIZONTAL);
+        voiceRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout voiceTexts = new LinearLayout(this);
+        voiceTexts.setOrientation(LinearLayout.VERTICAL);
+        voiceTexts.addView(label("Voice guidance", 17, true, cInk));
+        voiceTexts.addView(label("Speak turns at about 300 m and "
+                + "50 m during a trip (English). Off by default. "
+                + "It follows your wake alert above: with "
+                + "\u201CVibration only\u201D it stays silent. "
+                + "Driving-route guide \u2014 jeep/bus may take "
+                + "a slightly different road.", 14, false, cInkSoft));
+        voiceRow.addView(voiceTexts, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Switch voiceSwitch = new Switch(this);
+        voiceSwitch.setChecked(store.voiceGuidance());
+        voiceSwitch.setOnCheckedChangeListener((b, checked) -> {
+            store.setVoiceGuidance(checked);
+            if (!checked) stopVoice();
+            else speak("Voice guidance on.");
+        });
+        voiceRow.addView(voiceSwitch);
+        voiceCard.addView(voiceRow);
+
+        offlineCard(page);
+
+        // Theme
+        LinearLayout themeCard = card(page);
+        themeCard.addView(label("Appearance", 17, true, cInk));
+        LinearLayout themeSeg = new LinearLayout(this);
+        themeSeg.setOrientation(LinearLayout.HORIZONTAL);
+        themeSeg.setBackground(rounded(dark ? 0xFF2C2C2E : 0xFFEFEFF0, 12));
+        themeSeg.setPadding(dp(3), dp(3), dp(3), dp(3));
+        LinearLayout.LayoutParams tsLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        tsLp.topMargin = dp(10);
+        String[] themeNames = {"Automatic", "Light", "Dark"};
+        TextView[] themeBtns = new TextView[3];
+        for (int i = 0; i < 3; i++) {
+            final int idx = i;
+            TextView b = label(themeNames[i], 15, true, cInk);
+            b.setGravity(Gravity.CENTER);
+            b.setPadding(dp(8), dp(9), dp(8), dp(9));
+            b.setOnClickListener(v -> {
+                store.setThemeMode(idx);
+                recreate();
+            });
+            themeBtns[i] = b;
+            themeSeg.addView(b, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        }
+        paintSegment(themeBtns, store.themeMode());
+        themeCard.addView(themeSeg, tsLp);
+
+        batteryCard(page);
+
+        // About
+        LinearLayout about = card(page);
+        about.addView(label("About", 17, true, cInk));
+        TextView aboutText = label(
+                "ZiiJHayWake v0.7\nWake up at your stop.\n\n"
+                + "Made by Carl Justine Dagohoy / ZiiJHayy\n\n"
+                + "Map data \u00A9 OpenStreetMap contributors; "
+                + "road routes by OSRM when online, cached for "
+                + "offline reuse. Offline maps download tiles "
+                + "only when you ask. "
+                + "Your places and trips stay on your phone \u2014 "
+                + "no account, no tracking.",
+                14, false, cInkSoft);
+        aboutText.setPadding(0, dp(6), 0, 0);
+        about.addView(aboutText);
+        TextView guide = softButton(about, "How it works");
+        guide.setOnClickListener(v -> showOnboardingAgain());
+    }
+
+    private TextView smallButton(LinearLayout row, String text) {
+        TextView b = label(text, 15, true, cAccent);
+        b.setGravity(Gravity.CENTER);
+        b.setBackground(rounded(dark ? 0xFF2C2C2E : 0xFFE9F2FF, 14));
+        b.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        if (row.getChildCount() > 0) lp.leftMargin = dp(8);
+        row.addView(b, lp);
+        return b;
+    }
+
+    private void pickCustomSound() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("audio/*");
+        try {
+            startActivityForResult(i, REQ_PICK_SOUND);
+        } catch (Exception e) {
+            toast("No file picker found on this phone.");
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode,
+                                    Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_PICK_SOUND
+                || resultCode != RESULT_OK || data == null) return;
+        Uri uri = data.getData();
+        if (uri == null) return;
+        try {
+            getContentResolver().takePersistableUriPermission(uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        } catch (Exception ignored) {}
+        String name = "Custom sound";
+        try (Cursor cur = getContentResolver().query(uri,
+                new String[]{OpenableColumns.DISPLAY_NAME},
+                null, null, null)) {
+            if (cur != null && cur.moveToFirst()) {
+                String n = cur.getString(0);
+                if (n != null && !n.isEmpty()) name = n;
+            }
+        } catch (Exception ignored) {}
+        store.setCustomSound(uri.toString(), name);
+        toast("Wake sound set to " + name + ".");
+        showTab(3);
+    }
+
+    private void clearCustomSound() {
+        String uri = store.customSoundUri();
+        if (!uri.isEmpty()) {
+            try {
+                getContentResolver().releasePersistableUriPermission(
+                        Uri.parse(uri),
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } catch (Exception ignored) {}
+        }
+        store.clearCustomSound();
+    }
+
+    private void previewSound() {
+        stopPreview();
+        try {
+            previewPlayer = new MediaPlayer();
+            previewPlayer.setAudioAttributes(new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(
+                            AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build());
+            String custom = store.customSoundUri();
+            if (!custom.isEmpty()) {
+                previewPlayer.setDataSource(this, Uri.parse(custom));
+                previewPlayer.prepare();
+            } else {
+                android.content.res.AssetFileDescriptor afd =
+                        getResources().openRawResourceFd(
+                                store.toneChoice() == 1
+                                        ? R.raw.wake_tone_soft
+                                        : R.raw.wake_tone);
+                previewPlayer.setDataSource(afd.getFileDescriptor(),
+                        afd.getStartOffset(), afd.getLength());
+                afd.close();
+                previewPlayer.prepare();
+            }
+            previewPlayer.setVolume(0.8f, 0.8f);
+            previewPlayer.start();
+            toast("Playing preview\u2026");
+            new Handler(Looper.getMainLooper())
+                    .postDelayed(this::stopPreview, 6000);
+        } catch (Exception e) {
+            stopPreview();
+            toast("Could not play that sound. The built-in chime "
+                    + "will be used if it fails at wake time.");
+        }
+    }
+
+    private void stopPreview() {
+        if (previewPlayer != null) {
+            try { previewPlayer.stop(); } catch (Exception ignored) {}
+            previewPlayer.release();
+            previewPlayer = null;
+        }
+    }
+
+    private void enableWatch(Switch autoSwitch) {
+        if (store.places().isEmpty()) {
+            autoSwitch.setChecked(false);
+            toast("Save a place first \u2014 auto-start needs a "
+                    + "last place to wake you at.");
+            return;
+        }
+        if (!hasLocationPermission()) {
+            autoSwitch.setChecked(false);
+            toast("Allow location first, then turn auto-start on.");
+            ensurePermissions();
+            return;
+        }
+        store.setAutoStartWatch(true);
+        WatchService.start(this);
+        Store.Place last = store.lastPlace();
+        toast("Auto-start on. Watching for a ride"
+                + (last != null ? " to " + last.name : "") + ".");
+    }
+
+    private void requestTile() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            try {
+                android.app.StatusBarManager sbm =
+                        getSystemService(android.app.StatusBarManager.class);
+                sbm.requestAddTileService(
+                        new ComponentName(this, WakeTileService.class),
+                        "Wake trip",
+                        Icon.createWithResource(this,
+                                R.drawable.ic_tab_trip),
+                        Executors.newSingleThreadExecutor(),
+                        result -> runOnUiThread(() -> toast(
+                                result == android.app.StatusBarManager
+                                        .TILE_ADD_REQUEST_RESULT_TILE_ADDED
+                                ? "Tile added. Swipe down twice to use it."
+                                : "If the tile is not there, edit your "
+                                        + "Quick Settings tiles and add "
+                                        + "\u201CWake trip\u201D.")));
+                return;
+            } catch (Exception ignored) {}
+        }
+        toast("Swipe down twice, tap Edit, and add the "
+                + "\u201CWake trip\u201D tile.");
+    }
+
+    private void paintSegment(TextView[] btns, int selected) {
+        for (int i = 0; i < btns.length; i++) {
+            if (i == selected) {
+                btns[i].setBackground(rounded(cSurface, 10));
+                btns[i].setTextColor(cInk);
+            } else {
+                btns[i].setBackground(null);
+                btns[i].setTextColor(cInkSoft);
+            }
+        }
+    }
+
+    private void paintChips(TextView[] btns, int selected) {
+        for (int i = 0; i < btns.length; i++) {
+            boolean sel = i == selected;
+            btns[i].setBackground(rounded(sel ? cAccent
+                    : (dark ? 0xFF2C2C2E : 0xFFE9F2FF), 20));
+            btns[i].setTextColor(sel ? Color.WHITE : cAccent);
+        }
+    }
+
+    private void showOnboardingAgain() {
+        store.prefs().edit().putBoolean("onboarded", false).apply();
+        showOnboarding();
+    }
+}

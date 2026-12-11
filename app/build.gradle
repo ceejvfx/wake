@@ -1,0 +1,52 @@
+plugins {
+    id 'com.android.application'
+}
+
+// Signing passwords live only in signing/keystore-info.txt
+// (never in this file). ZiiJHayWake has its OWN key, separate
+// from the other ZiiJhay apps.
+def keyInfo = file('../signing/keystore-info.txt').text
+def storePw = (keyInfo =~ /Store password: (\S+)/)[0][1]
+def keyPw = (keyInfo =~ /Key password: (\S+)/)[0][1]
+
+android {
+    namespace 'com.cjd.ziijhaywake'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.cjd.ziijhaywake'
+        minSdk 26
+        targetSdk 34
+        versionCode 7
+        versionName '0.7'
+    }
+
+    signingConfigs {
+        ziijhaywake {
+            storeFile file('../signing/ziijhaywake.keystore')
+            storePassword storePw
+            keyAlias 'ziijhaywake'
+            keyPassword keyPw
+        }
+    }
+
+    buildTypes {
+        debug {
+            signingConfig signingConfigs.ziijhaywake
+        }
+        release {
+            signingConfig signingConfigs.ziijhaywake
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- KTaskZJ "Sky" theme colors, set by the light/dark themes.
+         Same identity as its sister app, ZiiJhayHatch. -->
+    <attr name="appBg" format="color" />
+    <attr name="appSurface" format="color" />
+    <attr name="appInk" format="color" />
+    <attr name="appInkSoft" format="color" />
+    <attr name="appAccent" format="color" />
+    <attr name="appAccentInk" format="color" />
+    <attr name="appWarnBg" format="color" />
+    <attr name="appWarnInk" format="color" />
+    <attr name="appGood" format="color" />
+    <attr name="appGoodSoft" format="color" />
+    <attr name="appError" format="color" />
+    <attr name="appLine" format="color" />
+    <attr name="appAccentSoft" format="color" />
+    <attr name="appFrost" format="color" />
+    <attr name="appSegTrack" format="color" />
+    <attr name="appSegSelected" format="color" />
+</resources>

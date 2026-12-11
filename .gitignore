@@ -1,0 +1,5 @@
+signing/
+build/
+app/build/
+local.properties
+*.keystore
