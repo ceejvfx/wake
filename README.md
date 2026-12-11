@@ -13,7 +13,7 @@ ever slept past their stop.
 
 ## Download
 
-**[Download Wake.apk](https://github.com/ceejvfx/ceejvfx-apps/releases/download/wake-v0.16/Wake.apk)** · v0.16 · Android 8.0+
+**[Download Wake.apk](https://github.com/ceejvfx/ceejvfx-apps/releases/download/wake-v0.18/Wake.apk)** · v0.18 · Android 8.0+
 
 Or get it free in the **CJ Hub** — the home of every CJVFX
 app: https://github.com/ceejvfx/ceejvfx-apps

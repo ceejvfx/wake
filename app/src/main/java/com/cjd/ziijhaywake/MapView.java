@@ -14,6 +14,11 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.Rect;
 import android.graphics.RectF;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
+import android.view.Surface;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
 import android.view.View;
@@ -130,6 +135,158 @@ public class MapView extends View {
     private boolean navActiveCached;
     private double knownBearingCached = Double.NaN;
     private long knownBearingAt;
+    // Real device compass (rotation vector, else accel+mag):
+    // tilt-compensated heading so the needle behaves like a
+    // physical compass when Carl rotates/tilts the phone.
+    private SensorManager sensorMgr;
+    private Sensor rotSensor, accelSensor, magSensor;
+    private final float[] accelVals = new float[3];
+    private final float[] magVals = new float[3];
+    private boolean haveAccel, haveMag;
+    private double compassHeading = Double.NaN; // smoothed, deg
+    private double compassPitch, compassRoll;   // deg, for needle tilt
+    private boolean compassListening;
+    private final SensorEventListener compassListener =
+            new SensorEventListener() {
+        @Override public void onSensorChanged(SensorEvent e) {
+            float[] rot = new float[9];
+            boolean ok = false;
+            if (e.sensor.getType()
+                    == Sensor.TYPE_ROTATION_VECTOR) {
+                SensorManager.getRotationMatrixFromVector(rot,
+                        e.values);
+                ok = true;
+            } else {
+                if (e.sensor.getType()
+                        == Sensor.TYPE_ACCELEROMETER) {
+                    System.arraycopy(e.values, 0, accelVals, 0, 3);
+                    haveAccel = true;
+                } else if (e.sensor.getType()
+                        == Sensor.TYPE_MAGNETIC_FIELD) {
+                    System.arraycopy(e.values, 0, magVals, 0, 3);
+                    haveMag = true;
+                }
+                if (haveAccel && haveMag) {
+                    float[] incl = new float[9];
+                    ok = SensorManager.getRotationMatrix(rot, incl,
+                            accelVals, magVals);
+                }
+            }
+            if (!ok) return;
+            // Remap for display rotation (portrait/landscape).
+            int displayRot = Surface.ROTATION_0;
+            try {
+                if (getDisplay() != null) {
+                    displayRot = getDisplay().getRotation();
+                }
+            } catch (Exception ignored) {}
+            int axisX = SensorManager.AXIS_X;
+            int axisY = SensorManager.AXIS_Y;
+            if (displayRot == Surface.ROTATION_90) {
+                axisX = SensorManager.AXIS_Y;
+                axisY = SensorManager.AXIS_MINUS_X;
+            } else if (displayRot == Surface.ROTATION_180) {
+                axisX = SensorManager.AXIS_MINUS_X;
+                axisY = SensorManager.AXIS_MINUS_Y;
+            } else if (displayRot == Surface.ROTATION_270) {
+                axisX = SensorManager.AXIS_MINUS_Y;
+                axisY = SensorManager.AXIS_X;
+            }
+            float[] remapped = new float[9];
+            if (!SensorManager.remapCoordinateSystem(rot, axisX,
+                    axisY, remapped)) return;
+            float[] orient = new float[3];
+            SensorManager.getOrientation(remapped, orient);
+            double heading = (Math.toDegrees(orient[0]) + 360.0)
+                    % 360.0;
+            compassPitch = Math.toDegrees(orient[1]);
+            compassRoll = Math.toDegrees(orient[2]);
+            if (Double.isNaN(compassHeading)) {
+                compassHeading = heading;
+            } else {
+                // Circular low-pass: smooth needle, no jitter,
+                // correct across the 350 -> 10 wrap.
+                compassHeading = Geo.lerpAngle(compassHeading,
+                        heading, Math.max(1.5,
+                                Math.abs(Geo.angleDelta(
+                                        compassHeading, heading))
+                                        * 0.22));
+            }
+            knownBearingAt = 0; // refresh bearing cache
+            if (tripMode) invalidate();
+        }
+        @Override public void onAccuracyChanged(Sensor sensor,
+                                                int accuracy) {}
+    };
+
+    /** Register compass sensors only while this map is on
+     *  screen (trip / full-screen / PiP); clean unregister on
+     *  detach or hide, so no battery drain in background. */
+    private void startCompass() {
+        if (compassListening) return;
+        try {
+            if (sensorMgr == null) {
+                sensorMgr = (SensorManager) appCtx.getSystemService(
+                        Context.SENSOR_SERVICE);
+            }
+            if (sensorMgr == null) return;
+            if (rotSensor == null) {
+                rotSensor = sensorMgr.getDefaultSensor(
+                        Sensor.TYPE_ROTATION_VECTOR);
+                accelSensor = sensorMgr.getDefaultSensor(
+                        Sensor.TYPE_ACCELEROMETER);
+                magSensor = sensorMgr.getDefaultSensor(
+                        Sensor.TYPE_MAGNETIC_FIELD);
+            }
+            boolean any = false;
+            if (rotSensor != null) {
+                any |= sensorMgr.registerListener(compassListener,
+                        rotSensor, SensorManager.SENSOR_DELAY_UI);
+            } else {
+                // No rotation vector: tilt-compensated compass
+                // from accelerometer + magnetometer. No
+                // magnetometer either: GPS bearing fallback.
+                if (accelSensor != null) {
+                    any |= sensorMgr.registerListener(
+                            compassListener, accelSensor,
+                            SensorManager.SENSOR_DELAY_UI);
+                }
+                if (magSensor != null) {
+                    any |= sensorMgr.registerListener(
+                            compassListener, magSensor,
+                            SensorManager.SENSOR_DELAY_UI);
+                }
+            }
+            compassListening = any;
+        } catch (Exception ignored) {
+            compassListening = false;
+        }
+    }
+
+    private void stopCompass() {
+        if (!compassListening || sensorMgr == null) return;
+        try {
+            sensorMgr.unregisterListener(compassListener);
+        } catch (Exception ignored) {}
+        compassListening = false;
+    }
+
+    @Override protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        startCompass();
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        stopCompass();
+        super.onDetachedFromWindow();
+    }
+
+    @Override protected void onWindowVisibilityChanged(
+            int visibility) {
+        super.onWindowVisibilityChanged(visibility);
+        if (visibility == VISIBLE) startCompass();
+        else stopCompass();
+    }
     private boolean hasDest, hasUser;
     // Nav UI: GPS accuracy halo, current-road chip, compass
     // north-up override, overlay insets (banner / bottom bar).
@@ -281,7 +438,22 @@ public class MapView extends View {
         c.drawCircle(cx, cy, r.width() / 2f, paint);
         paint.setStyle(Paint.Style.FILL);
         c.save();
-        c.rotate((float) -shownBearing, cx, cy);
+        // Real compass: needle points true north relative to
+        // the phone itself (rotate the phone, needle counter-
+        // rotates; tilt it, the face foreshortens). Falls back
+        // to map bearing with no magnetometer.
+        double needleDeg = Double.isNaN(compassHeading)
+                ? -shownBearing : -compassHeading;
+        // Face foreshortens as the phone tilts away from a
+        // natural ~45-degree hold, like a real compass card.
+        double tiltDev = Math.min(45.0,
+                Math.abs(Math.abs(compassPitch) - 45.0));
+        double tiltSquash = Double.isNaN(compassHeading) ? 1.0
+                : 1.0 - (tiltDev / 45.0) * 0.30;
+        c.translate(cx, cy);
+        c.scale(1f, (float) tiltSquash);
+        c.translate(-cx, -cy);
+        c.rotate((float) needleDeg, cx, cy);
         Path north = new Path();
         north.moveTo(cx, cy - 15 * dp);
         north.lineTo(cx + 6 * dp, cy + 2 * dp);
@@ -381,6 +553,14 @@ public class MapView extends View {
     }
 
     private double computeKnownBearing() {
+        boolean moving = speedMps >= 1.2;
+        if (moving && !Double.isNaN(gpsBearing)) return gpsBearing;
+        if (moving && !Double.isNaN(moveBearing)) {
+            return moveBearing;
+        }
+        // Stationary: the device compass aims the arrow puck
+        // (and heading-up map) as Carl turns the phone.
+        if (!Double.isNaN(compassHeading)) return compassHeading;
         if (!Double.isNaN(gpsBearing)) return gpsBearing;
         if (!Double.isNaN(moveBearing)) return moveBearing;
         if (!Double.isNaN(lastBearing)) return lastBearing;
@@ -798,8 +978,20 @@ public class MapView extends View {
         // Map-like neutral background (never a black flash): the
         // pale tone of OSM land, slightly deeper in dark mode.
         paint.setStyle(Paint.Style.FILL);
-        paint.setColor(dark ? 0xFF2A2D30 : 0xFFE8E4DC);
-        c.drawRect(0, 0, w, h, paint);
+        if (shownTilt > 0.01) {
+            // Sky above the tilted horizon: pale blue melting
+            // into the map tone, so the corners the ground
+            // plane cannot cover read as sky, never black.
+            paint.setShader(new LinearGradient(0, 0, 0, h,
+                    new int[]{0xFFBFD9EC, 0xFFDCE9F2, 0xFFE8E4DC},
+                    new float[]{0f, 0.34f, 0.62f},
+                    Shader.TileMode.CLAMP));
+            c.drawRect(0, 0, w, h, paint);
+            paint.setShader(null);
+        } else {
+            paint.setColor(dark ? 0xFF2A2D30 : 0xFFE8E4DC);
+            c.drawRect(0, 0, w, h, paint);
+        }
 
         int zb = Geo.baseZoom(zoomF);
         float tilePx = (float) (TILE * Geo.tileScale(zoomF));
@@ -812,9 +1004,14 @@ public class MapView extends View {
         // cover the extra ground toward the horizon.
         double aheadPx = Geo.tiltAheadPx(anchorY(), h, shownTilt);
         int extraAhead = (int) Math.max(0,
-                (aheadPx - diag / 2) / tilePx) + 1;
-        int tilesX = (int) (diag / tilePx) + 3;
-        int tilesY = (int) (diag / tilePx) + 3 + extraAhead;
+                (aheadPx - diag / 2) / tilePx) + 2;
+        // Anchor sits in the lower third, so the top corners
+        // are much farther than diag/2: cover anchor-to-corner
+        // plus the tilted horizon reach, capped for sanity.
+        double cover = Math.hypot(w, h) + aheadPx;
+        int tilesX = Math.min(27, (int) (cover / tilePx) + 4);
+        int tilesY = Math.min(27,
+                (int) (cover / tilePx) + 4 + extraAhead);
         int x0 = (int) Math.floor(cx) - tilesX / 2;
         int y0 = (int) Math.floor(cy) - tilesY / 2 - extraAhead / 2;
         int max = 1 << zb;
@@ -880,8 +1077,8 @@ public class MapView extends View {
         c.restore();
         if (shownTilt > 0.01) {
             // Horizon fade: far field melts into the map tone.
-            int fadeTop = dark ? 0xCC2A2D30 : 0xCCE8E4DC;
-            int fadeBot = dark ? 0x002A2D30 : 0x00E8E4DC;
+            int fadeTop = 0xB3CFE2F0;
+            int fadeBot = 0x00CFE2F0;
             paint.setStyle(Paint.Style.FILL);
             paint.setShader(new LinearGradient(0, 0, 0,
                     h * 0.38f, fadeTop, fadeBot,
@@ -909,10 +1106,11 @@ public class MapView extends View {
         float tw = paint.measureText(attr);
         float ah = (compact ? 13f : 18f) * dp;
         float abot = h - insetBottomDp * dp;
-        paint.setColor(dark ? 0xB3000000 : 0xB3FFFFFF);
-        c.drawRect(w - tw - 10 * dp, abot - ah, w, abot, paint);
-        paint.setColor(dark ? Color.WHITE : 0xFF333333);
-        c.drawText(attr, w - tw - 5 * dp, abot - ah * 0.28f, paint);
+        float ax = compact ? 0 : w - tw - 10 * dp;
+        paint.setColor(0xB3FFFFFF);
+        c.drawRect(ax, abot - ah, ax + tw + 10 * dp, abot, paint);
+        paint.setColor(0xFF333333);
+        c.drawText(attr, ax + 5 * dp, abot - ah * 0.28f, paint);
     }
 
     /**
@@ -1182,12 +1380,23 @@ public class MapView extends View {
                 float tw = paint.measureText(road);
                 float padX = 9 * dp * us, chipH = 24 * dp * us;
                 float chipTop = uy + 21 * dp * us;
-                RectF chip = new RectF(ux - tw / 2f - padX, chipTop,
-                        ux + tw / 2f + padX, chipTop + chipH);
+                float maxTop = getHeight() - insetBottomDp * dp
+                        - chipH - 6 * dp;
+                if (chipTop > maxTop) {
+                    // PiP / low puck: chip above the puck instead
+                    // of clipped by the bottom bar.
+                    chipTop = uy - 21 * dp * us - chipH;
+                }
+                float chipW = tw + 2 * padX;
+                float chipLeft = Math.max(6 * dp, Math.min(
+                        ux - chipW / 2f,
+                        getWidth() - chipW - 6 * dp));
+                RectF chip = new RectF(chipLeft, chipTop,
+                        chipLeft + chipW, chipTop + chipH);
                 paint.setColor(0xE67C3AED);
                 c.drawRoundRect(chip, chipH / 2f, chipH / 2f, paint);
                 paint.setColor(Color.WHITE);
-                c.drawText(road, ux - tw / 2f,
+                c.drawText(road, chipLeft + padX,
                         chipTop + chipH * 0.68f, paint);
                 paint.setFakeBoldText(false);
                 c.restore();
@@ -1275,7 +1484,7 @@ public class MapView extends View {
         // Truly nothing cached (first ever load): calm map-tone
         // fill, no grid, no black.
         paint.setStyle(Paint.Style.FILL);
-        paint.setColor(dark ? 0xFF33373B : 0xFFDDD8CC);
+        paint.setColor(0xFFDDD8CC);
         c.drawRect(dst, paint);
     }
 

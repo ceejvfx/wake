@@ -42,6 +42,7 @@ import android.speech.tts.TextToSpeech;
 import android.util.Rational;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.WindowInsets;
 import android.view.Window;
 import android.view.View;
 import android.view.ViewGroup;
@@ -121,8 +122,14 @@ public class MainActivity extends Activity {
                 }
             };
     private boolean tripMapFollow = true, fullFollow = true;
-    private TextView tripRecenter, fullFollowBtn;
+    private TextView tripRecenter, fullFollowBtn, fullRecenter;
+    private String lastRouteLabel;
     private TextView tripMapHint, fullRouteLabel;
+    private final Runnable hideRouteLabel = () -> {
+        if (fullRouteLabel != null) {
+            fullRouteLabel.setVisibility(View.GONE);
+        }
+    };
     private boolean roadRoute, routeKnown, routeCached;
     private double roadDistanceM = -1, roadDurationS = -1;
     private RouteLogic.Route currentRoute;
@@ -1597,7 +1604,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
         seedMap(tripMap);
-        tripMap.setOverlayInsets(0, 58);
+        tripMap.setOverlayInsets(0, 74);
         tripMap.setAutoCamera(true);
         updateNav();
         tripMap.setOnTap(this::showFullMap);
@@ -1617,8 +1624,8 @@ public class MainActivity extends Activity {
         FrameLayout.LayoutParams rlp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        rlp.gravity = Gravity.TOP | Gravity.END;
-        rlp.setMargins(0, dp(10), dp(10), 0);
+        rlp.gravity = Gravity.TOP | Gravity.START;
+        rlp.setMargins(dp(10), dp(10), 0, 0);
         frame.addView(tripRecenter, rlp);
         tripRecenter.setOnClickListener(v -> {
             tripMapFollow = true;
@@ -1632,7 +1639,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         scLp.gravity = Gravity.BOTTOM | Gravity.START;
-        scLp.setMargins(dp(10), 0, 0, dp(66));
+        scLp.setMargins(dp(62), 0, 0, dp(82));
         frame.addView(tripSpeedChip, scLp);
 
         // Voice guidance toggle (right side, under compass).
@@ -1696,6 +1703,22 @@ public class MainActivity extends Activity {
         fullDialog = new Dialog(this);
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(cBg);
+        // Safe insets: banner below the status bar, bottom bar
+        // above the gesture/nav bar, on every phone.
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            if (Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Insets bars = insets.getInsets(
+                        WindowInsets.Type.systemBars());
+                v.setPadding(bars.left, bars.top, bars.right,
+                        bars.bottom);
+            } else {
+                v.setPadding(insets.getSystemWindowInsetLeft(),
+                        insets.getSystemWindowInsetTop(),
+                        insets.getSystemWindowInsetRight(),
+                        insets.getSystemWindowInsetBottom());
+            }
+            return insets;
+        });
         fullMap = new MapView(this, dark);
         fullFollow = true;
         root.addView(fullMap, new FrameLayout.LayoutParams(
@@ -1707,9 +1730,12 @@ public class MainActivity extends Activity {
             fullFollow = false;
             if (fullMap != null) fullMap.setAutoCamera(false);
             paintFollowBtn();
+            if (fullRecenter != null) {
+                fullRecenter.setVisibility(View.VISIBLE);
+            }
         });
 
-        fullMap.setOverlayInsets(150, 76);
+        fullMap.setOverlayInsets(196, 80);
 
         // Big violet navigation banner across the top.
         fullNavBanner = buildNavBanner();
@@ -1740,6 +1766,9 @@ public class MainActivity extends Activity {
         fullFollowBtn.setOnClickListener(v -> {
             fullFollow = !fullFollow;
             paintFollowBtn();
+            if (fullFollow && fullRecenter != null) {
+                fullRecenter.setVisibility(View.GONE);
+            }
             if (fullMap != null) fullMap.setAutoCamera(fullFollow);
         });
         TextView floatBtn = roundNavButton("Float");
@@ -1757,20 +1786,22 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         sbLp.gravity = Gravity.TOP | Gravity.END;
-        sbLp.setMargins(0, dp(216), dp(12), 0);
+        sbLp.setMargins(0, dp(252), dp(12), 0);
         root.addView(sideBtns, sbLp);
 
         // Recenter pill appears when the rider pans away.
-        TextView recenter = mapChip("Recenter");
+        fullRecenter = mapChip("Recenter");
+        fullRecenter.setVisibility(View.GONE);
         FrameLayout.LayoutParams rcLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         rcLp.gravity = Gravity.TOP | Gravity.START;
-        rcLp.setMargins(dp(12), dp(162), 0, 0);
-        root.addView(recenter, rcLp);
-        recenter.setOnClickListener(v -> {
+        rcLp.setMargins(dp(12), dp(208), 0, 0);
+        root.addView(fullRecenter, rcLp);
+        fullRecenter.setOnClickListener(v -> {
             fullFollow = true;
             paintFollowBtn();
+            fullRecenter.setVisibility(View.GONE);
             if (fullMap != null) fullMap.setAutoCamera(true);
         });
 
@@ -1779,18 +1810,21 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         fscLp.gravity = Gravity.BOTTOM | Gravity.START;
-        fscLp.setMargins(dp(10), 0, 0, dp(84));
+        fscLp.setMargins(dp(62), 0, 0, dp(88));
         root.addView(fullSpeedChip, fscLp);
 
         fullRouteLabel = label("Finding a road route\u2026",
                 12, true, Color.WHITE);
         fullRouteLabel.setBackground(rounded(0xCC7C3AED, 16));
         fullRouteLabel.setPadding(dp(11), dp(6), dp(11), dp(6));
+        fullRouteLabel.setMaxLines(1);
+        fullRouteLabel.setEllipsize(TextUtils.TruncateAt.END);
+        fullRouteLabel.setGravity(Gravity.CENTER);
         FrameLayout.LayoutParams flp2 = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        flp2.gravity = Gravity.BOTTOM | Gravity.START;
-        flp2.setMargins(dp(10), 0, dp(12), dp(130));
+        flp2.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        flp2.setMargins(dp(64), 0, dp(64), dp(88));
         root.addView(fullRouteLabel, flp2);
         paintRouteLabels();
 
@@ -1811,7 +1845,12 @@ public class MainActivity extends Activity {
         }
         fullDialog.setOnDismissListener(d -> {
             fullMap = null;
+            if (fullRouteLabel != null) {
+                fullRouteLabel.removeCallbacks(hideRouteLabel);
+            }
             fullRouteLabel = null;
+            fullRecenter = null;
+            lastRouteLabel = null;
             fullNavBanner = null;
             fullNavArrow = null;
             fullThenArrow = null;
@@ -1904,11 +1943,9 @@ public class MainActivity extends Activity {
                         + "or pinch to explore \u2014 Recenter "
                         + "brings both of you back.");
             }
-            if (fullRouteLabel != null) {
-                fullRouteLabel.setText((routeCached
-                        ? "Cached road route \u00B7 "
-                        : "Road route \u00B7 ") + road + " (OSRM)");
-            }
+            showRouteLabel((routeCached
+                    ? "Cached road route \u00B7 "
+                    : "Road route \u00B7 ") + road + " (OSRM)");
         } else if (!routeKnown) {
             // Still looking; keep the finding wording. The map
             // reports again once it knows road vs offline.
@@ -1920,9 +1957,20 @@ public class MainActivity extends Activity {
                         + "your stop. Drag or pinch to explore "
                         + "\u2014 Recenter brings both of you back.");
             }
-            if (fullRouteLabel != null) {
-                fullRouteLabel.setText("straight guide (offline)");
-            }
+            showRouteLabel("Straight guide (offline)");
+        }
+    }
+
+    /** Route pill: shows on change, auto-hides after 5 s so it
+     *  never sits on the zoom buttons / speed chip. */
+    private void showRouteLabel(String text) {
+        if (fullRouteLabel == null) return;
+        if (!text.equals(lastRouteLabel)) {
+            lastRouteLabel = text;
+            fullRouteLabel.setText(text);
+            fullRouteLabel.setVisibility(View.VISIBLE);
+            fullRouteLabel.removeCallbacks(hideRouteLabel);
+            fullRouteLabel.postDelayed(hideRouteLabel, 5000);
         }
     }
 
@@ -1995,7 +2043,7 @@ public class MainActivity extends Activity {
         thenRow.setBackground(rounded(0xFF5B21B6, 14));
         thenRow.setPadding(dp(10), dp(4), dp(12), dp(4));
         LinearLayout.LayoutParams trLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         trLp.topMargin = dp(8);
         TextView thenLabel = label("Then", 13, true, 0xFFC4B5FD);
@@ -2008,7 +2056,8 @@ public class MainActivity extends Activity {
         TextView thenText = label("", 13, true, Color.WHITE);
         thenText.setMaxLines(1);
         thenText.setEllipsize(TextUtils.TruncateAt.END);
-        thenRow.addView(thenText);
+        thenRow.addView(thenText, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         thenRow.setVisibility(View.GONE);
         banner.addView(thenRow, trLp);
 
@@ -2056,6 +2105,8 @@ public class MainActivity extends Activity {
         eta.setGravity(Gravity.CENTER);
         TextView sub = label("", 13, false, cInkSoft);
         sub.setGravity(Gravity.CENTER);
+        sub.setMaxLines(1);
+        sub.setEllipsize(TextUtils.TruncateAt.END);
         center.addView(eta);
         center.addView(sub);
         bar.addView(center, new LinearLayout.LayoutParams(
@@ -2210,13 +2261,12 @@ public class MainActivity extends Activity {
                         navState), navState.arrived);
         String street = step.name.isEmpty()
                 ? NavLogic.instruction(step) : step.name;
-        String sub = (step.name.isEmpty() ? ""
-                : NavLogic.instruction(step) + " \u00B7 ")
-                + (routeCached ? "Cached route \u00B7 " : "")
-                + (navState.offRouteM > NavLogic.OffRouteDetector
-                        .THRESHOLD_M
-                        ? "Off route \u00B7 rerouting when online"
-                        : "Driving-route guide");
+        String sub = navState.offRouteM
+                > NavLogic.OffRouteDetector.THRESHOLD_M
+                ? "Off route \u00B7 rerouting when online"
+                : (step.name.isEmpty()
+                        ? "Driving-route guide"
+                        : NavLogic.instruction(step));
         int thenIdx = NavLogic.thenIndex(currentRoute.steps,
                 bannerIdx);
         RouteLogic.Step thenStep = thenIdx >= 0
