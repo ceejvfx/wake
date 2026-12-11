@@ -13,7 +13,7 @@ ever slept past their stop.
 
 ## Download
 
-**[Download ZiiJHayWake.apk](https://github.com/ziijhayvfx/ziijhay-apps/releases/download/wake-v0.7/ZiiJHayWake.apk)** · v0.7 · Android 8.0+
+**[Download ZiiJHayWake.apk](https://github.com/ziijhayvfx/ziijhay-apps/releases/download/wake-v0.8/ZiiJHayWake.apk)** · v0.8 · Android 8.0+
 
 Or get it free in the **ZiiJhay Hub** — the home of every ZiiJHayy
 app: https://github.com/ziijhayvfx/ziijhay-apps
@@ -38,9 +38,13 @@ on low-end phones.
   note: it is a *driving-profile* guide, so a jeepney or bus may
   take a slightly different road
 - **Offline maps** — download map tiles around a saved place or
-  your current area (zooms 13–17, up to 3 km; count and size are
-  shown before you confirm), with progress, cancel, and storage
-  management in Settings. Offline, a trip reuses the *cached*
+  your current area (zooms 13–17, up to 3 km), or a whole
+  **Philippine region pack** in Settings (NCR, CAR, Regions
+  I–XIII, BARMM; NCR to street-level zoom 17, other regions to
+  zoom 13–14). Tile count, size, and time estimates are shown
+  before you confirm, with progress, cancel/resume, and storage
+  management. Packs download on demand — they are never bundled
+  in the APK. Offline, a trip reuses the *cached*
   route for that stop (labelled cached) or honestly falls back
   to a dashed "straight guide (offline)"
 - **Battery-friendly adaptive GPS** — rare checks when you are

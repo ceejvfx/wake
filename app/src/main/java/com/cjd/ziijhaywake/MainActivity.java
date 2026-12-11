@@ -965,6 +965,222 @@ public class MainActivity extends Activity {
         });
     }
 
+
+    /** Region pack rows: name, estimate/state, download/delete. */
+    private void loadRegionRows(LinearLayout rows) {
+        rows.removeAllViews();
+        rows.addView(label("Checking regions\u2026", 14, false,
+                cInkSoft));
+        bg.execute(() -> {
+            List<String> lines = new ArrayList<>();
+            List<Regions.Region> regs = new ArrayList<>();
+            List<Boolean> hasData = new ArrayList<>();
+            for (Regions.Region r : Regions.ALL) {
+                OfflineMaps.Coverage cov =
+                        offlineMaps.regionCoverage(r);
+                String state;
+                if (cov.complete()) {
+                    state = "downloaded \u00B7 "
+                            + OfflineTiles.formatBytes(
+                                    cov.presentBytes);
+                } else if (cov.presentTiles > 0) {
+                    state = cov.presentTiles + "/"
+                            + cov.totalTiles + " tiles \u00B7 "
+                            + OfflineTiles.formatBytes(
+                                    cov.presentBytes);
+                } else {
+                    state = "about " + OfflineTiles.formatBytes(
+                            OfflineTiles.estimateBytes(
+                                    cov.totalTiles));
+                }
+                lines.add(r.name + "\n" + cov.totalTiles
+                        + " tiles \u00B7 zooms "
+                        + Regions.MIN_ZOOM + "\u2013" + r.maxZoom
+                        + " \u00B7 " + state);
+                regs.add(r);
+                hasData.add(cov.presentTiles > 0);
+            }
+            runOnUiThread(() -> {
+                rows.removeAllViews();
+                TextView note = label("Region packs cover a whole "
+                        + "region at overview-to-town detail. "
+                        + "For street detail at your stop, also "
+                        + "download that place's map above.",
+                        13, false, cInkSoft);
+                note.setPadding(0, dp(4), 0, dp(4));
+                rows.addView(note);
+                for (int i = 0; i < regs.size(); i++) {
+                    final Regions.Region r = regs.get(i);
+                    LinearLayout row = new LinearLayout(this);
+                    row.setOrientation(LinearLayout.HORIZONTAL);
+                    row.setGravity(Gravity.CENTER_VERTICAL);
+                    row.setPadding(0, dp(6), 0, dp(6));
+                    row.addView(label(lines.get(i), 14, false, cInk),
+                            new LinearLayout.LayoutParams(0,
+                                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                                    1f));
+                    TextView dl = label("Download", 14, true,
+                            0xFF2563EB);
+                    dl.setPadding(dp(10), dp(6), dp(4), dp(6));
+                    dl.setOnClickListener(v ->
+                            confirmRegionDownload(r));
+                    row.addView(dl);
+                    if (hasData.get(i)) {
+                        TextView del = label("Delete", 14, true,
+                                cError);
+                        del.setPadding(dp(6), dp(6), dp(2), dp(6));
+                        del.setOnClickListener(v ->
+                                confirmDeleteRegion(r));
+                        row.addView(del);
+                    }
+                    rows.addView(row);
+                }
+            });
+        });
+    }
+
+    private void confirmRegionDownload(Regions.Region r) {
+        toast("Checking " + r.name + "\u2026");
+        bg.execute(() -> {
+            OfflineMaps.Coverage cov =
+                    offlineMaps.regionCoverage(r);
+            runOnUiThread(() -> {
+                String state;
+                if (cov.complete()) {
+                    state = "Already downloaded: " + cov.totalTiles
+                            + " tiles, "
+                            + OfflineTiles.formatBytes(
+                                    cov.presentBytes)
+                            + ". Downloading again only fills gaps.";
+                } else if (cov.presentTiles > 0) {
+                    state = "Partially downloaded: "
+                            + cov.presentTiles + " of "
+                            + cov.totalTiles + " tiles. "
+                            + "This resumes the rest.";
+                } else {
+                    state = "Not downloaded yet.";
+                }
+                long est = OfflineTiles.estimateBytes(
+                        cov.missingTiles());
+                String warn = cov.missingTiles()
+                        > Regions.BIG_PACK_TILES
+                        ? "\n\nThis is a big pack. It can take "
+                                + "a long while and uses real "
+                                + "storage \u2014 Wi-Fi and a "
+                                + "charger are strongly "
+                                + "recommended. You can cancel "
+                                + "and resume anytime."
+                        : "";
+                new AlertDialog.Builder(this)
+                        .setTitle("Region map: " + r.name)
+                        .setMessage(state + "\n\n"
+                                + Regions.summary(r)
+                                + "\nTiles: " + cov.totalTiles
+                                + " total, " + cov.missingTiles()
+                                + " to download"
+                                + "\nEstimated download: about "
+                                + OfflineTiles.formatBytes(est)
+                                + " (actual size varies)"
+                                + "\nEstimated time: about "
+                                + Math.max(1, cov.missingTiles()
+                                        * 35 / 6000)
+                                + " min on Wi-Fi"
+                                + warn
+                                + "\n\nDownloads slowly, one "
+                                + "tile at a time, to respect "
+                                + "OpenStreetMap. Map data "
+                                + "\u00A9 OpenStreetMap "
+                                + "contributors.")
+                        .setPositiveButton(cov.complete()
+                                ? "Check for gaps" : "Download",
+                                (d, w) -> startRegionDownload(r))
+                        .setNegativeButton("Cancel", null)
+                        .show();
+            });
+        });
+    }
+
+    private void startRegionDownload(Regions.Region r) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(22), dp(10), dp(22), dp(4));
+        TextView status = label("Starting\u2026", 15, false, cInk);
+        box.addView(status);
+        ProgressBar bar = new ProgressBar(this, null,
+                android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(100);
+        bar.setProgressTintList(ColorStateList.valueOf(0xFF7C3AED));
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(12));
+        blp.topMargin = dp(12);
+        box.addView(bar, blp);
+        boolean[] cancelled = {false};
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Downloading " + r.name)
+                .setView(box)
+                .setNegativeButton("Cancel download",
+                        (d, w) -> cancelled[0] = true)
+                .setCancelable(false)
+                .show();
+        bg.execute(() -> {
+            OfflineMaps.Result res = offlineMaps.downloadRegion(r,
+                    new OfflineMaps.Progress() {
+                        @Override public void onProgress(int done,
+                                int total, long bytes) {
+                            runOnUiThread(() -> {
+                                bar.setProgress(total == 0 ? 100
+                                        : done * 100 / total);
+                                status.setText(done + " / " + total
+                                        + " tiles \u00B7 "
+                                        + OfflineTiles.formatBytes(
+                                                bytes));
+                            });
+                        }
+                        @Override public boolean isCancelled() {
+                            return cancelled[0];
+                        }
+                    });
+            runOnUiThread(() -> {
+                dialog.dismiss();
+                if (res.cancelled) {
+                    toast("Download cancelled. Tiles already "
+                            + "saved stay; tap Download to resume.");
+                } else if (res.failed > 0) {
+                    toast("Downloaded " + res.downloaded
+                            + " tiles; " + res.failed
+                            + " failed (offline?). Tap again "
+                            + "to finish.");
+                } else {
+                    toast(r.name + " map ready: "
+                            + OfflineTiles.formatBytes(res.bytes)
+                            + ". It now works offline.");
+                }
+                showTab(3);
+            });
+        });
+    }
+
+    private void confirmDeleteRegion(Regions.Region r) {
+        new AlertDialog.Builder(this)
+                .setTitle("Delete region map?")
+                .setMessage("Remove downloaded tiles for "
+                        + r.name + "? Tiles shared with other "
+                        + "downloaded regions or places are kept.")
+                .setPositiveButton("Delete", (d, w) ->
+                        bg.execute(() -> {
+                            long freed = offlineMaps.deleteRegion(
+                                    r, store.places());
+                            runOnUiThread(() -> {
+                                toast("Freed "
+                                        + OfflineTiles.formatBytes(
+                                                freed) + ".");
+                                showTab(3);
+                            });
+                        }))
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
     /** Settings card: storage total, per-place size + delete. */
     private void offlineCard(LinearLayout page) {
         LinearLayout c = card(page);
@@ -982,6 +1198,19 @@ public class MainActivity extends Activity {
         c.addView(rows);
         TextView around = softButton(c, "Download map around me");
         around.setOnClickListener(v -> downloadAroundMe());
+        TextView byRegion = softButton(c,
+                "Download maps by region (Philippines)");
+        LinearLayout regionRows = new LinearLayout(this);
+        regionRows.setOrientation(LinearLayout.VERTICAL);
+        regionRows.setVisibility(View.GONE);
+        c.addView(regionRows);
+        boolean[] regionsOpen = {false};
+        byRegion.setOnClickListener(v -> {
+            regionsOpen[0] = !regionsOpen[0];
+            regionRows.setVisibility(regionsOpen[0]
+                    ? View.VISIBLE : View.GONE);
+            if (regionsOpen[0]) loadRegionRows(regionRows);
+        });
         TextView deleteAll = softButton(c, "Delete all offline maps");
         deleteAll.setTextColor(cError);
         deleteAll.setOnClickListener(v -> new AlertDialog.Builder(this)

@@ -26,7 +26,7 @@ import java.util.Set;
 public final class OfflineMaps {
 
     public static final String USER_AGENT =
-            "ZiiJHayWake/0.7 (Android; commuter wake alarm; "
+            "ZiiJHayWake/0.8 (Android; commuter wake alarm; "
             + "+https://github.com/ziijhayvfx/ziijhaywake)";
 
     /** Pseudo-place id for "around my current area". */
@@ -143,8 +143,25 @@ public final class OfflineMaps {
      */
     public Result download(long placeId, double lat, double lon,
                            Progress progress) {
-        Result r = new Result();
         List<int[]> tiles = OfflineTiles.tilesFor(lat, lon);
+        Result r = downloadTiles(tiles, progress);
+        if (!r.cancelled && r.failed == 0) {
+            manifest.edit()
+                    .putString("ll_" + placeId, lat + "," + lon)
+                    .putLong("at_" + placeId, System.currentTimeMillis())
+                    .apply();
+        } else if (!r.cancelled) {
+            manifest.edit()
+                    .putString("ll_" + placeId, lat + "," + lon)
+                    .remove("at_" + placeId)
+                    .apply();
+        }
+        return r;
+    }
+
+    /** Shared sequential downloader (skip existing = resume). */
+    public Result downloadTiles(List<int[]> tiles, Progress progress) {
+        Result r = new Result();
         int total = tiles.size();
         int done = 0;
         for (int[] t : tiles) {
@@ -168,20 +185,76 @@ public final class OfflineMaps {
             done++;
             if (progress != null) progress.onProgress(done, total, r.bytes);
         }
+        return r;
+    }
+
+    // ---------------------------------------------------- region packs
+
+    public Coverage regionCoverage(Regions.Region region) {
+        Coverage c = new Coverage();
+        List<int[]> tiles = Regions.tilesFor(region);
+        c.totalTiles = tiles.size();
+        for (int[] t : tiles) {
+            File f = new File(tileDir,
+                    OfflineTiles.tileKey(t[0], t[1], t[2]));
+            if (f.exists() && f.length() > 0) {
+                c.presentTiles++;
+                c.presentBytes += f.length();
+            }
+        }
+        c.downloadedAtMs = manifest.getLong(
+                "region_at_" + region.code, 0);
+        return c;
+    }
+
+    public Result downloadRegion(Regions.Region region,
+                                 Progress progress) {
+        Result r = downloadTiles(Regions.tilesFor(region), progress);
         if (!r.cancelled && r.failed == 0) {
-            manifest.edit()
-                    .putString("ll_" + placeId, lat + "," + lon)
-                    .putLong("at_" + placeId, System.currentTimeMillis())
-                    .apply();
+            manifest.edit().putLong("region_at_" + region.code,
+                    System.currentTimeMillis()).apply();
         } else if (!r.cancelled) {
-            // Partial: remember the center so state shows honestly,
-            // but no completion date.
-            manifest.edit()
-                    .putString("ll_" + placeId, lat + "," + lon)
-                    .remove("at_" + placeId)
+            manifest.edit().remove("region_at_" + region.code)
                     .apply();
         }
         return r;
+    }
+
+    public boolean regionDownloaded(String code) {
+        return manifest.contains("region_at_" + code);
+    }
+
+    /**
+     * Delete a region pack, keeping tiles other downloaded
+     * regions or places still need. Returns bytes freed.
+     */
+    public long deleteRegion(Regions.Region region,
+                             List<Store.Place> places) {
+        List<Set<String>> others = new ArrayList<>();
+        for (Regions.Region o : Regions.ALL) {
+            if (!o.code.equals(region.code)
+                    && regionDownloaded(o.code)) {
+                others.add(Regions.keysFor(o));
+            }
+        }
+        for (Store.Place p : places) {
+            if (manifest.contains("ll_" + p.id)) {
+                others.add(OfflineTiles.keysFor(p.lat, p.lon));
+            }
+        }
+        double[] cur = currentAreaCenter();
+        if (cur != null) others.add(OfflineTiles.keysFor(cur[0], cur[1]));
+        long freed = 0;
+        for (String key : OfflineTiles.deletableKeys(
+                Regions.keysFor(region), others)) {
+            File f = new File(tileDir, key);
+            if (f.exists()) {
+                long len = f.length();
+                if (f.delete()) freed += len;
+            }
+        }
+        manifest.edit().remove("region_at_" + region.code).apply();
+        return freed;
     }
 
     private boolean fetchTile(int z, int x, int y, File dest) {
@@ -238,6 +311,11 @@ public final class OfflineMaps {
         List<Set<String>> others = new ArrayList<>();
         for (double[] c : otherCenters) {
             others.add(OfflineTiles.keysFor(c[0], c[1]));
+        }
+        for (Regions.Region o : Regions.ALL) {
+            if (regionDownloaded(o.code)) {
+                others.add(Regions.keysFor(o));
+            }
         }
         long freed = 0;
         for (String key : OfflineTiles.deletableKeys(mine, others)) {

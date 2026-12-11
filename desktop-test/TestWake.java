@@ -1,0 +1,531 @@
+import com.cjd.ziijhaywake.Geo;
+import com.cjd.ziijhaywake.NavLogic;
+import com.cjd.ziijhaywake.OfflineTiles;
+import com.cjd.ziijhaywake.Regions;
+
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import com.cjd.ziijhaywake.RouteLogic;
+import com.cjd.ziijhaywake.TripLogic;
+
+/** Desktop tests for ZiiJHayWake's pure location math. */
+public class TestWake {
+    static int passed = 0, failed = 0;
+
+    static void check(String name, boolean ok) {
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else { failed++; System.out.println("FAIL " + name); }
+    }
+
+    static boolean near(double a, double b, double tol) {
+        return Math.abs(a - b) <= tol;
+    }
+
+    public static void main(String[] args) {
+        // Haversine: same point = 0
+        check("same point zero",
+                Geo.distanceMeters(14.676, 121.0437, 14.676, 121.0437) == 0);
+        // 1 degree of latitude ~ 111.19 km
+        check("one degree latitude",
+                near(Geo.distanceMeters(14, 121, 15, 121), 111195, 500));
+        // Quezon City to Manila ~ 10-11 km
+        double qcMnl = Geo.distanceMeters(14.6760, 121.0437, 14.5995, 120.9842);
+        check("QC to Manila ~10.7km", qcMnl > 10000 && qcMnl < 11500);
+        // Short distance: 0.001 deg lat ~ 111 m
+        check("short distance",
+                near(Geo.distanceMeters(14.676, 121.0437, 14.677, 121.0437),
+                        111.2, 2));
+        // Symmetry
+        check("symmetry", near(
+                Geo.distanceMeters(14.6, 121.0, 14.7, 121.1),
+                Geo.distanceMeters(14.7, 121.1, 14.6, 121.0), 0.001));
+
+        // Adaptive polling: farther = slower or equal
+        long far = Geo.pollIntervalMs(30000, 500, -1);
+        long mid = Geo.pollIntervalMs(3000, 500, -1);
+        long nearI = Geo.pollIntervalMs(700, 500, -1);
+        check("poll far slowest", far > mid && mid > nearI);
+        check("poll near fast", nearI <= 3000);
+        // Fast vehicle near stop: interval capped by speed rule
+        long fast = Geo.pollIntervalMs(1500, 500, 25); // 90 km/h
+        check("poll speed cap", fast <= 20000 && fast >= 1500);
+        // Inside radius: fastest
+        check("poll inside radius",
+                Geo.pollIntervalMs(300, 500, 10) == 1500);
+        // min distance shrinks near stop
+        check("minDist far", Geo.minDistanceM(20000, 500) == 100f);
+        check("minDist near", Geo.minDistanceM(800, 500) == 0f);
+
+        // ETA
+        check("eta unknown speed", Geo.etaSeconds(5000, 500, 0) == -1);
+        check("eta inside", Geo.etaSeconds(400, 500, 10) == 0);
+        check("eta 4500m at 15mps = 300s",
+                Geo.etaSeconds(5000, 500, 15) == 300);
+
+        // Formatting
+        check("format m", Geo.formatDistance(450).equals("450 m"));
+        check("format km", Geo.formatDistance(1500).equals("1.5 km"));
+        check("format eta min", Geo.formatEta(300).contains("5"));
+        check("format eta unknown", Geo.formatEta(-1).isEmpty());
+
+        // Radius clamp
+        check("clamp low", Geo.clampRadius(10) == 100);
+        check("clamp high", Geo.clampRadius(99999) == 5000);
+        check("clamp mid", Geo.clampRadius(500) == 500);
+
+        // Tile math round-trip
+        double tx = Geo.lonToTileX(121.0437, 15);
+        check("tile x roundtrip",
+                near(Geo.tileXToLon(tx, 15), 121.0437, 1e-9));
+        double ty = Geo.latToTileY(14.6760, 15);
+        check("tile y roundtrip",
+                near(Geo.tileYToLat(ty, 15), 14.6760, 1e-9));
+        check("meters per pixel z15 equator ~4.78",
+                near(Geo.metersPerPixel(0, 15), 4.777, 0.01));
+
+        // --- v0.5: progress / speed / ETA display ---
+        check("progress start 0",
+                TripLogic.progressFraction(5000, 5000, 500) == 0);
+        check("progress halfway",
+                near(TripLogic.progressFraction(5000, 2750, 500), 0.5, 1e-9));
+        check("progress at radius 1",
+                TripLogic.progressFraction(5000, 500, 500) == 1);
+        check("progress inside radius 1",
+                TripLogic.progressFraction(5000, 100, 500) == 1);
+        check("progress moved away clamps 0",
+                TripLogic.progressFraction(5000, 9000, 500) == 0);
+        check("progress unknown -1",
+                TripLogic.progressFraction(-1, 1000, 500) == -1
+                && TripLogic.progressFraction(5000, -1, 500) == -1);
+        check("progress started inside, left again 0",
+                TripLogic.progressFraction(300, 900, 500) == 0);
+        check("speed unknown dash",
+                TripLogic.formatSpeed(-1).equals("--"));
+        check("speed 10mps = 36 km/h",
+                TripLogic.formatSpeed(10).equals("36 km/h"));
+        check("eta dash when slow",
+                TripLogic.formatEtaOrDash(5000, 500, 0).equals("--"));
+        check("eta at stop",
+                TripLogic.formatEtaOrDash(400, 500, 10)
+                        .equals("at your stop"));
+
+        // --- v0.5: share snapshot ---
+        String share = TripLogic.shareText("Home", 2500, 500, 10,
+                14.676, 121.0437, "6:30 PM");
+        check("share has destination", share.contains("Home"));
+        check("share has distance", share.contains("2.5 km"));
+        check("share has osm link",
+                share.contains("openstreetmap.org/?mlat=14.676000"));
+        check("share has google link",
+                share.contains("maps.google.com/?q=14.676000,121.043700"));
+        check("share honest snapshot",
+                share.contains("not live tracking"));
+        String shareNoFix = TripLogic.shareText("Home", -1, 500, -1,
+                Double.NaN, Double.NaN, "");
+        check("share no fix no link",
+                !shareNoFix.contains("openstreetmap")
+                && shareNoFix.contains("ETA: --"));
+
+        // --- v0.5: history estimate ---
+        check("saved woke 2x radius",
+                TripLogic.estimatedSavedMeters("woke", 500, 450) == 1000);
+        check("saved legacy uses wake dist",
+                TripLogic.estimatedSavedMeters("woke", -1, 450) == 900);
+        check("saved missed zero",
+                TripLogic.estimatedSavedMeters("missed", 500, 900) == 0);
+        check("saved cancelled zero",
+                TripLogic.estimatedSavedMeters("cancelled", 500, 900) == 0);
+
+        // --- v0.5: missed-stop rescue ---
+        // Normal approach, alarm inside radius: never triggers.
+        TripLogic.MissedStopDetector d1 =
+                new TripLogic.MissedStopDetector(500);
+        boolean t1 = false;
+        for (double d : new double[]{3000, 2000, 1200, 700, 480, 300}) {
+            t1 |= d1.onFix(d, 10);
+        }
+        check("missed: normal approach no trigger", !t1 && d1.wasNear());
+        // Passed the stop: near, then beyond radius+200 increasing.
+        TripLogic.MissedStopDetector d2 =
+                new TripLogic.MissedStopDetector(500);
+        boolean t2 = false;
+        int triggerAt = -1;
+        double[] seq2 = {3000, 1500, 740, 600, 720, 760, 820, 900, 1000};
+        for (int i = 0; i < seq2.length; i++) {
+            if (d2.onFix(seq2[i], 10)) { t2 = true; triggerAt = i; }
+        }
+        check("missed: pass-by triggers", t2);
+        check("missed: needs 3 increasing beyond fixes",
+                triggerAt == 6); // 720, 760, 820 counted; fires on 820
+        check("missed: latched, fires once",
+                !d2.onFix(1200, 10) && d2.triggered());
+        // Never came near: moving away far from stop is not a miss.
+        TripLogic.MissedStopDetector d3 =
+                new TripLogic.MissedStopDetector(500);
+        boolean t3 = false;
+        for (double d : new double[]{5000, 4500, 4200, 4800, 5500, 6500}) {
+            t3 |= d3.onFix(d, 10);
+        }
+        check("missed: never near no trigger", !t3 && !d3.wasNear());
+        // GPS jitter beyond the stop must not trigger.
+        TripLogic.MissedStopDetector d4 =
+                new TripLogic.MissedStopDetector(500);
+        boolean t4 = false;
+        for (double d : new double[]{700, 500, 730, 715, 735, 720, 738, 725}) {
+            t4 |= d4.onFix(d, 20);
+        }
+        check("missed: jitter no trigger", !t4);
+        // Poor accuracy fixes are ignored entirely.
+        TripLogic.MissedStopDetector d5 =
+                new TripLogic.MissedStopDetector(500);
+        boolean t5 = false;
+        for (double d : new double[]{600, 800, 950, 1100, 1300}) {
+            t5 |= d5.onFix(d, 200);
+        }
+        check("missed: poor accuracy ignored", !t5 && !d5.wasNear());
+        check("missed: unknown accuracy ignored",
+                !d5.onFix(600, -1) && !d5.wasNear());
+        // Coming back toward the stop resets the streak.
+        TripLogic.MissedStopDetector d6 =
+                new TripLogic.MissedStopDetector(500);
+        boolean t6 = false;
+        for (double d : new double[]{600, 750, 830, 700, 620, 480}) {
+            t6 |= d6.onFix(d, 10);
+        }
+        check("missed: returning no trigger", !t6);
+        // Small radius, fast vehicle jumping over the stop.
+        TripLogic.MissedStopDetector d7 =
+                new TripLogic.MissedStopDetector(300);
+        boolean t7 = false;
+        for (double d : new double[]{2000, 440, 520, 610, 720}) {
+            t7 |= d7.onFix(d, 15);
+        }
+        check("missed: jumped over small radius triggers", t7);
+        // Beyond radius but not yet radius+200: no trigger.
+        TripLogic.MissedStopDetector d8 =
+                new TripLogic.MissedStopDetector(500);
+        boolean t8 = false;
+        for (double d : new double[]{650, 680, 695, 700}) {
+            t8 |= d8.onFix(d, 10);
+        }
+        check("missed: not beyond radius+200 yet", !t8);
+
+        // --- v0.5: auto-start sustained speed ---
+        TripLogic.SustainedSpeedDetector sp1 =
+                new TripLogic.SustainedSpeedDetector();
+        check("auto: fast 0s no", !sp1.onFix(8, 0));
+        check("auto: fast 30s no", !sp1.onFix(8, 30_000));
+        check("auto: fast 60s triggers", sp1.onFix(8, 60_000));
+        check("auto: latched while still fast", !sp1.onFix(8, 90_000));
+        check("auto: slow unlatches", !sp1.onFix(0.5, 120_000)
+                && !sp1.latched());
+        TripLogic.SustainedSpeedDetector sp2 =
+                new TripLogic.SustainedSpeedDetector();
+        sp2.onFix(8, 0); sp2.onFix(8, 30_000);
+        check("auto: stop resets", !sp2.onFix(0, 45_000)
+                && !sp2.onFix(8, 75_000) && !sp2.onFix(8, 105_000));
+        TripLogic.SustainedSpeedDetector sp3 =
+                new TripLogic.SustainedSpeedDetector();
+        sp3.onFix(8, 0);
+        check("auto: long GPS gap resets", !sp3.onFix(8, 200_000)
+                && !sp3.onFix(8, 230_000));
+        TripLogic.SustainedSpeedDetector sp4 =
+                new TripLogic.SustainedSpeedDetector();
+        boolean crawl = false;
+        for (int i = 0; i <= 10; i++) {
+            crawl |= sp4.onFix(3.0, i * 30_000L); // ~11 km/h crawl
+        }
+        check("auto: traffic crawl never triggers", !crawl);
+        TripLogic.SustainedSpeedDetector sp5 =
+                new TripLogic.SustainedSpeedDetector();
+        sp5.onFix(8, 0); sp5.onFix(8, 30_000);
+        sp5.onFix(3.0, 60_000); // crawl keeps accumulated fast time
+        check("auto: crawl pause then fast triggers",
+                !sp5.onFix(8, 90_000) && sp5.onFix(8, 120_000));
+        check("auto: exactly 15 km/h does not count",
+                !new TripLogic.SustainedSpeedDetector()
+                        .onFix(15.0 / 3.6, 0));
+
+        // --- v0.6: OSRM road route parsing ---
+        String osrm = "{\"code\":\"Ok\",\"routes\":[{\"geometry\":"
+                + "{\"coordinates\":[[121.043700,14.676000],"
+                + "[121.040000,14.670000],[120.984200,14.599500]],"
+                + "\"type\":\"LineString\"},\"legs\":[{\"distance\":"
+                + "12345.6,\"duration\":1500.0}],\"duration\":1500.0,"
+                + "\"distance\":12345.6}],\"waypoints\":[]}";
+        RouteLogic.Route r = RouteLogic.parseOsrm(osrm,
+                14.676, 121.0437, 14.5995, 120.9842, 1000);
+        check("osrm parses", r != null && r.points() == 3);
+        check("osrm lon/lat order not swapped",
+                r != null && near(r.lats[0], 14.676, 1e-9)
+                && near(r.lons[0], 121.0437, 1e-9)
+                && near(r.lats[2], 14.5995, 1e-9));
+        check("osrm distance/duration",
+                r != null && near(r.distanceM, 12345.6, 0.01)
+                && near(r.durationS, 1500.0, 0.01));
+        check("osrm NoRoute null", RouteLogic.parseOsrm(
+                "{\"code\":\"NoRoute\",\"routes\":[]}",
+                14.676, 121.0437, 14.5995, 120.9842, 0) == null);
+        check("osrm garbage null",
+                RouteLogic.parseOsrm("not json", 0, 0, 1, 1, 0) == null
+                && RouteLogic.parseOsrm(null, 0, 0, 1, 1, 0) == null
+                && RouteLogic.parseOsrm("", 0, 0, 1, 1, 0) == null);
+        check("osrm one point null", RouteLogic.parseOsrm(
+                "{\"code\":\"Ok\",\"routes\":[{\"geometry\":"
+                + "{\"coordinates\":[[121.0,14.6]]}}]}",
+                14.6, 121.0, 14.6, 121.0, 0) == null);
+        String url = RouteLogic.urlFor(14.676, 121.0437,
+                14.5995, 120.9842);
+        check("osrm url lon,lat order",
+                url.equals("https://router.project-osrm.org/route/v1/"
+                + "driving/121.043700,14.676000;120.984200,14.599500"
+                + "?overview=full&geometries=geojson&steps=true"));
+
+        // --- v0.6: route refresh throttle ---
+        long t0 = 1_000_000L;
+        RouteLogic.Route base = new RouteLogic.Route(
+                new double[]{14.676, 14.5995},
+                new double[]{121.0437, 120.9842},
+                12000, 1500, 14.676, 121.0437, 14.5995, 120.9842, t0);
+        check("throttle: first fetch when none",
+                RouteLogic.shouldRefresh(null, 0,
+                        14.676, 121.0437, 14.5995, 120.9842, t0));
+        check("throttle: offline retry waits 30s",
+                !RouteLogic.shouldRefresh(null, t0,
+                        14.676, 121.0437, 14.5995, 120.9842, t0 + 5000)
+                && RouteLogic.shouldRefresh(null, t0,
+                        14.676, 121.0437, 14.5995, 120.9842, t0 + 30000));
+        check("throttle: stationary no refetch",
+                !RouteLogic.shouldRefresh(base, t0,
+                        14.676, 121.0437, 14.5995, 120.9842, t0 + 120000));
+        // ~200 m north, 11 s after fetch: refresh
+        check("throttle: moved 200m refreshes",
+                RouteLogic.shouldRefresh(base, t0,
+                        14.6778, 121.0437, 14.5995, 120.9842, t0 + 11000));
+        // ~200 m but only 5 s since last attempt: wait
+        check("throttle: moved but too soon waits",
+                !RouteLogic.shouldRefresh(base, t0,
+                        14.6778, 121.0437, 14.5995, 120.9842, t0 + 5000));
+        // ~55 m after 31 s: slow-move refresh
+        check("throttle: small move after 30s refreshes",
+                RouteLogic.shouldRefresh(base, t0,
+                        14.6765, 121.0437, 14.5995, 120.9842, t0 + 31000));
+        check("throttle: small move before 30s waits",
+                !RouteLogic.shouldRefresh(base, t0,
+                        14.6765, 121.0437, 14.5995, 120.9842, t0 + 20000));
+        check("throttle: new destination refreshes",
+                RouteLogic.shouldRefresh(base, t0,
+                        14.676, 121.0437, 14.6500, 121.0500, t0 + 3000));
+
+        // --- v0.6: cached route usability + cache round-trip ---
+        check("cache usable same stop nearby",
+                RouteLogic.usableFor(base, 14.677, 121.044,
+                        14.5995, 120.9842));
+        check("cache not usable other stop",
+                !RouteLogic.usableFor(base, 14.676, 121.0437,
+                        14.6500, 121.0500));
+        check("cache not usable rider far from start",
+                !RouteLogic.usableFor(base, 14.700, 121.0437,
+                        14.5995, 120.9842));
+        RouteLogic.Route back = RouteLogic.decode(RouteLogic.encode(r));
+        check("cache round-trip",
+                back != null && back.points() == 3
+                && near(back.lats[1], 14.67, 1e-6)
+                && near(back.distanceM, 12346, 1)
+                && near(back.durationS, 1500, 1)
+                && back.fetchedAtMs == 1000);
+        check("cache decode garbage null",
+                RouteLogic.decode("junk") == null
+                && RouteLogic.decode("") == null
+                && RouteLogic.decode(null) == null);
+
+        // --- v0.7: OSRM steps parsing (real response shape) ---
+        String osrmSteps = "{\"code\":\"Ok\",\"routes\":[{\"legs\":"
+                + "[{\"steps\":[{\"intersections\":[{\"location\":"
+                + "[121.0437,14.676]}],\"geometry\":{\"coordinates\":"
+                + "[[121.0437,14.676],[121.0438,14.6761]]},\"maneuver\":"
+                + "{\"location\":[121.0437,14.676],\"type\":\"depart\"},"
+                + "\"name\":\"Visayas Avenue\",\"duration\":5,"
+                + "\"distance\":10.7},{\"maneuver\":{\"location\":"
+                + "[121.047,14.6536],\"modifier\":\"right\",\"type\":"
+                + "\"turn\"},\"name\":\"Quezon Avenue\",\"duration\":"
+                + "41.2,\"distance\":550},{\"maneuver\":{\"location\":"
+                + "[120.9842,14.5995],\"type\":\"arrive\"},\"name\":"
+                + "\"P. Paterno Street\",\"duration\":0,\"distance\":0}],"
+                + "\"duration\":923.8,\"distance\":11987.6}],"
+                + "\"weight_name\":\"routability\",\"geometry\":"
+                + "{\"coordinates\":[[121.0437,14.676],[121.047,14.6536],"
+                + "[120.9842,14.5995]]},\"weight\":923.8,\"duration\":"
+                + "923.8,\"distance\":11987.6}],\"waypoints\":[]}";
+        RouteLogic.Route rs = RouteLogic.parseOsrm(osrmSteps,
+                14.676, 121.0437, 14.5995, 120.9842, 2000);
+        check("steps: overview geometry not step geometry",
+                rs != null && rs.points() == 3
+                && near(rs.lats[1], 14.6536, 1e-9));
+        check("steps: route totals not first step distance",
+                rs != null && near(rs.distanceM, 11987.6, 0.01)
+                && near(rs.durationS, 923.8, 0.01));
+        check("steps: parsed 3 maneuvers",
+                rs != null && rs.steps.size() == 3);
+        check("steps: turn fields",
+                rs != null && rs.steps.get(1).type.equals("turn")
+                && rs.steps.get(1).modifier.equals("right")
+                && rs.steps.get(1).name.equals("Quezon Avenue")
+                && near(rs.steps.get(1).lat, 14.6536, 1e-9)
+                && near(rs.steps.get(1).distanceM, 550, 0.01));
+        check("steps: instruction wording",
+                NavLogic.instruction(rs.steps.get(1))
+                        .equals("Turn right onto Quezon Avenue")
+                && NavLogic.instruction(rs.steps.get(2))
+                        .equals("Arrive at your stop")
+                && NavLogic.arrowFor(rs.steps.get(1))
+                        == NavLogic.Arrow.RIGHT);
+        RouteLogic.Route rsBack =
+                RouteLogic.decode(RouteLogic.encode(rs));
+        check("steps: survive cache round-trip",
+                rsBack != null && rsBack.steps.size() == 3
+                && rsBack.steps.get(1).name.equals("Quezon Avenue"));
+        check("route cache key per destination",
+                RouteLogic.cacheKeyFor(14.5995, 120.9842)
+                        .equals("route_14600_120984")
+                && !RouteLogic.cacheKeyFor(14.676, 121.0437)
+                        .equals(RouteLogic.cacheKeyFor(14.5995, 120.9842)));
+
+        // --- v0.7: navigation progression ---
+        // Straight north route: 3 points, turn at middle, arrive end.
+        RouteLogic.Route nav = new RouteLogic.Route(
+                new double[]{14.600, 14.610, 14.620},
+                new double[]{121.000, 121.000, 121.000},
+                2224, 300, 14.600, 121.000, 14.620, 121.000, 0,
+                java.util.Arrays.asList(
+                        new RouteLogic.Step("depart", "", "Start St",
+                                1112, 150, 14.600, 121.000, 0),
+                        new RouteLogic.Step("turn", "left", "Middle St",
+                                1112, 150, 14.610, 121.000, 0),
+                        new RouteLogic.Step("arrive", "", "End St",
+                                0, 0, 14.620, 121.000, 0)));
+        NavLogic.NavState n1 = NavLogic.navigate(nav, 14.601, 121.000, -1);
+        check("nav: next is the turn ahead",
+                n1.stepIndex == 1 && n1.distanceToTurnM > 900
+                && n1.distanceToTurnM < 1100 && n1.offRouteM < 5);
+        NavLogic.NavState n2 = NavLogic.navigate(nav, 14.6095, 121.000, 1);
+        check("nav: distance to turn shrinks",
+                n2.stepIndex == 1 && n2.distanceToTurnM < 80);
+        NavLogic.NavState n3 = NavLogic.navigate(nav, 14.611, 121.000, 1);
+        check("nav: advances past turn to arrive",
+                n3.stepIndex == 2 && !n3.arrived);
+        NavLogic.NavState n3b =
+                NavLogic.navigate(nav, 14.6105, 121.000, 2);
+        check("nav: monotonic, no flip back on jitter",
+                n3b.stepIndex == 2);
+        NavLogic.NavState n4 = NavLogic.navigate(nav, 14.6199, 121.000, 2);
+        check("nav: arrived at end", n4.arrived && n4.stepIndex == 2);
+        NavLogic.NavState n5 = NavLogic.navigate(nav, 14.605, 121.002, 1);
+        check("nav: off-route distance ~215m east",
+                n5.offRouteM > 180 && n5.offRouteM < 250);
+
+        // --- v0.7: off-route detector + announcer ---
+        NavLogic.OffRouteDetector od = new NavLogic.OffRouteDetector();
+        check("offroute: 2 fixes no reroute",
+                !od.onFix(120) && !od.onFix(120));
+        check("offroute: 3rd fix triggers once",
+                od.onFix(120) && !od.onFix(120));
+        check("offroute: back on route re-arms",
+                !od.onFix(10) && !od.onFix(120) && !od.onFix(120)
+                && od.onFix(120));
+        NavLogic.Announcer an = new NavLogic.Announcer();
+        check("voice: quiet far away", an.onNav(1, 800) == 0);
+        check("voice: far announce at 300", an.onNav(1, 290) == 1);
+        check("voice: far only once", an.onNav(1, 200) == 0);
+        check("voice: near announce at 50", an.onNav(1, 45) == 2);
+        check("voice: near only once", an.onNav(1, 20) == 0);
+        check("voice: next step re-arms", an.onNav(2, 250) == 1);
+        check("voice: first seen near skips far",
+                new NavLogic.Announcer().onNav(3, 40) == 2);
+        check("voice: spoken wording",
+                NavLogic.spoken(rs.steps.get(1), 1, 300)
+                        .contains("300 meters")
+                && NavLogic.spoken(rs.steps.get(1), 1, 300)
+                        .contains("turn right onto Quezon Avenue"));
+
+        // --- v0.7: offline tile coverage ---
+        List<int[]> qcTiles = OfflineTiles.tilesFor(14.676, 121.0437);
+        check("offline: QC tile count sane (150-400)",
+                qcTiles.size() > 150 && qcTiles.size() < 400);
+        Set<String> qcKeys = new HashSet<>();
+        boolean zoomsOk = true, rangeOk = true;
+        boolean[] zoomSeen = new boolean[18];
+        for (int[] t : qcTiles) {
+            qcKeys.add(OfflineTiles.tileKey(t[0], t[1], t[2]));
+            if (t[0] < 13 || t[0] > 17) zoomsOk = false;
+            zoomSeen[t[0]] = true;
+            int max = 1 << t[0];
+            if (t[1] < 0 || t[1] >= max || t[2] < 0 || t[2] >= max) {
+                rangeOk = false;
+            }
+        }
+        check("offline: zooms 13-17 all present, in range",
+                zoomsOk && rangeOk && zoomSeen[13] && zoomSeen[17]);
+        check("offline: no duplicate tiles",
+                qcKeys.size() == qcTiles.size());
+        int cx17 = (int) Math.floor(Geo.lonToTileX(121.0437, 17));
+        int cy17 = (int) Math.floor(Geo.latToTileY(14.676, 17));
+        check("offline: center tile included at z17",
+                qcKeys.contains(OfflineTiles.tileKey(17, cx17, cy17)));
+        check("offline: high latitude capped",
+                OfflineTiles.tilesFor(70, 20).size()
+                        <= OfflineTiles.MAX_TILES);
+        check("offline: estimate + format",
+                OfflineTiles.estimateBytes(232) == 232 * 20000L
+                && OfflineTiles.formatBytes(4_400_000).contains("MB")
+                && OfflineTiles.formatBytes(500).equals("500 B"));
+        Set<String> mine = new HashSet<>(
+                java.util.Arrays.asList("a", "b", "c"));
+        Set<String> other = new HashSet<>(
+                java.util.Arrays.asList("b", "d"));
+        check("offline: delete keeps shared tiles",
+                OfflineTiles.deletableKeys(mine,
+                        java.util.Collections.singletonList(other))
+                        .equals(new HashSet<>(
+                                java.util.Arrays.asList("a", "c"))));
+
+        // --- v0.8: Philippine region packs ---
+        check("regions: 17 regions incl NCR + BARMM",
+                Regions.ALL.length == 17
+                && Regions.byCode("NCR") != null
+                && Regions.byCode("BARMM") != null
+                && Regions.byCode("R4A") != null);
+        boolean capsOk = true, bboxOk = true, dupOk = true;
+        for (Regions.Region rg : Regions.ALL) {
+            java.util.List<int[]> t = Regions.tilesFor(rg);
+            if (t.size() > Regions.MAX_REGION_TILES || t.isEmpty())
+                capsOk = false;
+            if (!(rg.west < rg.east && rg.south < rg.north
+                    && rg.west >= 116 && rg.east <= 127
+                    && rg.south >= 4 && rg.north <= 19)) bboxOk = false;
+            if (Regions.keysFor(rg).size() != t.size()) dupOk = false;
+            System.out.println("region " + rg.code + ": " + t.size()
+                    + " tiles, zooms " + Regions.MIN_ZOOM + "-"
+                    + rg.maxZoom + ", est "
+                    + OfflineTiles.formatBytes(
+                            OfflineTiles.estimateBytes(t.size())));
+        }
+        check("regions: every pack under hard cap", capsOk);
+        check("regions: bboxes sane PH bounds", bboxOk);
+        check("regions: no duplicate tiles", dupOk);
+        check("regions: NCR deepest zoom, widest shallowest",
+                Regions.byCode("NCR").maxZoom == 17
+                && Regions.byCode("R4B").maxZoom == 13
+                && Regions.byCode("BARMM").maxZoom == 13);
+        int qcX = (int) Math.floor(Geo.lonToTileX(121.0437, 14));
+        int qcY = (int) Math.floor(Geo.latToTileY(14.676, 14));
+        check("regions: QC inside NCR pack",
+                Regions.keysFor(Regions.byCode("NCR")).contains(
+                        OfflineTiles.tileKey(14, qcX, qcY)));
+
+
+        System.out.println("\n" + passed + " passed, " + failed + " failed");
+        if (failed > 0) System.exit(1);
+    }
+}
