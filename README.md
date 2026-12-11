@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/ziijhayvfx/ziijhaywake/main/banner.png" alt="Wake by CJVFX — Wake up at your stop" width="100%">
+  <img src="banner.png" alt="Wake by CJVFX — Wake up at your stop" width="100%">
 </p>
 
 <h1 align="center">Wake by CJVFX</h1>
@@ -13,7 +13,7 @@ ever slept past their stop.
 
 ## Download
 
-**[Download Wake.apk](https://github.com/ziijhayvfx/ziijhay-apps/releases/download/wake-v0.9/Wake.apk)** · v0.9 · Android 8.0+
+**[Download Wake.apk](https://github.com/ceejvfx/ceejvfx-apps/releases/download/wake-v0.9/Wake.apk)** · v0.9 · Android 8.0+
 
 Or get it free in the **CJ Hub** — the home of every CJVFX
 app: https://github.com/ceejvfx/ceejvfx-apps
