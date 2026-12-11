@@ -226,6 +226,15 @@ public final class Store {
         prefs.edit().putBoolean("navigationView", b).apply();
     }
 
+    /** Tilted pseudo-3D navigation view; default on. Off =
+     *  flat heading-up map. */
+    public boolean tiltView() {
+        return prefs.getBoolean("tiltView", true);
+    }
+    public void setTiltView(boolean b) {
+        prefs.edit().putBoolean("tiltView", b).apply();
+    }
+
     /** GPS update interval seconds; 0 = Auto (adaptive). */
     public int gpsIntervalSec() {
         return prefs.getInt("gpsIntervalSec", 0);

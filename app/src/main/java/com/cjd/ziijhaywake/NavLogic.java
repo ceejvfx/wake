@@ -315,6 +315,47 @@ public final class NavLogic {
         return nextIndex + 1;
     }
 
+    /**
+     * Step the banner should headline. A "depart" step is where
+     * the rider already is, so headlining it reads "Now / <the
+     * street you are on>"; headline the next real maneuver
+     * instead, like Google Maps.
+     */
+    public static int bannerStepIndex(List<RouteLogic.Step> steps,
+                                      int nextIndex) {
+        if (steps == null || nextIndex < 0
+                || nextIndex >= steps.size()) return nextIndex;
+        if ("depart".equals(steps.get(nextIndex).type)
+                && nextIndex + 1 < steps.size()) {
+            return nextIndex + 1;
+        }
+        return nextIndex;
+    }
+
+    /** Distance to the banner maneuver (depart length included). */
+    public static double bannerDistanceM(List<RouteLogic.Step> steps,
+                                         NavState st) {
+        if (steps == null || st == null || st.stepIndex < 0
+                || st.stepIndex >= steps.size()) {
+            return st == null ? -1 : st.distanceToTurnM;
+        }
+        double d = Math.max(0, st.distanceToTurnM);
+        if (bannerStepIndex(steps, st.stepIndex) != st.stepIndex) {
+            d += Math.max(0, steps.get(st.stepIndex).distanceM);
+        }
+        return d;
+    }
+
+    /** Banner distance wording: a real distance whenever the
+     *  maneuver is still ahead; "Now" only at the corner. */
+    public static String bannerDistanceLabel(double distanceM,
+                                             boolean arrived) {
+        if (arrived) return "Arriving";
+        if (distanceM < 0) return "--";
+        if (distanceM < 15) return "Now";
+        return Geo.formatDistance(distanceM);
+    }
+
     /** Big bottom-bar ETA: "12 min", "1 h 5 min", "--". */
     public static String etaMinutesLabel(double seconds) {
         if (seconds < 0) return "--";

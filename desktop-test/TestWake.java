@@ -639,9 +639,9 @@ public class TestWake {
         check("nav target: moving uses bearing, unknown is north",
                 Geo.navTargetBearing(123, 8, 0) == 123
                 && Geo.navTargetBearing(Double.NaN, 8, 0) == 0);
-        check("nav target: brief stop holds, long stop north",
+        check("nav target: stopped holds heading (no north fallback)",
                 Geo.navTargetBearing(123, 0, 5_000) == 123
-                && Geo.navTargetBearing(123, 0, 30_000) == 0);
+                && Geo.navTargetBearing(123, 0, 600_000) == 123);
         check("nav zoom: slow closer than fast, turn zooms in",
                 Geo.navZoom(1, -1, 5000) > Geo.navZoom(20, -1, 5000)
                 && Geo.navZoom(10, 80, 5000) > Geo.navZoom(10, 900, 5000)
@@ -663,6 +663,33 @@ public class TestWake {
                 && NavLogic.currentRoad(navSteps, 2).equals("Espana Boulevard")
                 && NavLogic.thenIndex(navSteps, 1) == 2
                 && NavLogic.thenIndex(navSteps, 2) == -1);
+
+        // --- v0.16: tilt + banner ---
+        double[] near = Geo.tiltProject(100, -100, 800, 1);
+        double[] farT = Geo.tiltProject(100, -800, 800, 1);
+        double[] flat = Geo.tiltProject(100, -800, 800, 0);
+        check("tilt: far field compresses toward horizon",
+                Math.abs(farT[1]) < 800 && Math.abs(farT[0]) < 100
+                && Math.abs(near[1]) < 100
+                && flat[0] == 100 && flat[1] == -800);
+        check("tilt: ahead coverage grows, horizon above screen",
+                Geo.tiltAheadPx(512, 800, 1) > 512
+                && Geo.tiltAheadPx(512, 800, 0) == 512
+                && Geo.tiltFocal(800) / Math.tan(
+                        Math.toRadians(Geo.TILT_DEG)) > 512);
+        NavLogic.NavState bs = new NavLogic.NavState();
+        bs.stepIndex = 0; bs.distanceToTurnM = 0;
+        check("banner: depart headlines next maneuver + distance",
+                NavLogic.bannerStepIndex(navSteps, 0) == 1
+                && NavLogic.bannerDistanceM(navSteps, bs) == 500
+                && NavLogic.bannerDistanceLabel(500, false)
+                        .equals("500 m")
+                && NavLogic.bannerDistanceLabel(20, false)
+                        .equals("20 m")
+                && NavLogic.bannerDistanceLabel(5, false)
+                        .equals("Now")
+                && NavLogic.bannerDistanceLabel(5, true)
+                        .equals("Arriving"));
 
         System.out.println("\n" + passed + " passed, " + failed + " failed");
         if (failed > 0) System.exit(1);

@@ -1536,6 +1536,7 @@ public class MainActivity extends Activity {
 
     private void seedMap(MapView map) {
         map.setNavigation(store.navigationView());
+        map.setTilt(store.tiltView());
         map.setRouteListener((road, distM, durS, cached, route) -> {
             routeKnown = true;
             roadRoute = road;
@@ -2201,10 +2202,12 @@ public class MainActivity extends Activity {
             }
             return;
         }
-        RouteLogic.Step step = currentRoute.steps.get(navState.stepIndex);
-        String dist = navState.arrived ? "Arriving"
-                : navState.distanceToTurnM < 30 ? "Now"
-                : Geo.formatDistance(navState.distanceToTurnM);
+        int bannerIdx = NavLogic.bannerStepIndex(
+                currentRoute.steps, navState.stepIndex);
+        RouteLogic.Step step = currentRoute.steps.get(bannerIdx);
+        String dist = NavLogic.bannerDistanceLabel(
+                NavLogic.bannerDistanceM(currentRoute.steps,
+                        navState), navState.arrived);
         String street = step.name.isEmpty()
                 ? NavLogic.instruction(step) : step.name;
         String sub = (step.name.isEmpty() ? ""
@@ -2215,11 +2218,12 @@ public class MainActivity extends Activity {
                         ? "Off route \u00B7 rerouting when online"
                         : "Driving-route guide");
         int thenIdx = NavLogic.thenIndex(currentRoute.steps,
-                navState.stepIndex);
+                bannerIdx);
         RouteLogic.Step thenStep = thenIdx >= 0
                 ? currentRoute.steps.get(thenIdx) : null;
         double hint = navState.arrived ? 0
-                : navState.distanceToTurnM;
+                : NavLogic.bannerDistanceM(currentRoute.steps,
+                        navState);
         if (tripMap != null) tripMap.setNavHints(hint);
         if (fullMap != null) fullMap.setNavHints(hint);
         if (pipMap != null) pipMap.setNavHints(hint);
@@ -2624,14 +2628,15 @@ public class MainActivity extends Activity {
         if (navState != null && currentRoute != null
                 && navState.stepIndex >= 0
                 && navState.stepIndex < currentRoute.steps.size()) {
-            RouteLogic.Step step =
-                    currentRoute.steps.get(navState.stepIndex);
+            RouteLogic.Step step = currentRoute.steps.get(
+                    NavLogic.bannerStepIndex(currentRoute.steps,
+                            navState.stepIndex));
             if (pipArrow != null) {
                 pipArrow.setArrow(NavLogic.arrowFor(step), Color.WHITE);
             }
-            pipDist.setText(navState.arrived ? "Arriving"
-                    : navState.distanceToTurnM < 30 ? "Now"
-                    : Geo.formatDistance(navState.distanceToTurnM));
+            pipDist.setText(NavLogic.bannerDistanceLabel(
+                    NavLogic.bannerDistanceM(currentRoute.steps,
+                            navState), navState.arrived));
             if (pipStreet != null) {
                 String street = step.name.isEmpty()
                         ? NavLogic.instruction(step) : step.name;
@@ -2999,14 +3004,15 @@ public class MainActivity extends Activity {
         voiceRow.addView(voiceSwitch);
         voiceCard.addView(voiceRow);
 
-        // Map view: Navigation (heading-up) / North-up
+        // Map view: Navigation (tilt) / Flat / North-up
         LinearLayout mapCard = card(page);
         mapCard.addView(label("Map view", 17, true, cInk));
-        TextView mapSub = label("Navigation turns the map so "
-                + "the road ahead is always up, like Google "
-                + "Maps, in the floating window and full-screen "
-                + "map. North-up keeps north at the top and "
-                + "frames you and your stop together.",
+        TextView mapSub = label("Navigation is the tilted "
+                + "heading-up view like Google Maps, arrow puck "
+                + "and road ahead, in the floating window and "
+                + "full-screen map. Flat is heading-up without "
+                + "the tilt. North-up keeps north at the top "
+                + "and frames you and your stop together.",
                 14, false, cInkSoft);
         mapSub.setPadding(0, dp(3), 0, dp(10));
         mapCard.addView(mapSub);
@@ -3015,31 +3021,41 @@ public class MainActivity extends Activity {
         mapSeg.setBackground(rounded(dark ? 0xFF2C2C2E
                 : 0xFFEFEFF0, 12));
         mapSeg.setPadding(dp(3), dp(3), dp(3), dp(3));
-        String[] mapNames = {"Navigation", "North-up"};
-        TextView[] mapBtns = new TextView[2];
-        for (int i = 0; i < 2; i++) {
+        String[] mapNames = {"Navigation", "Flat", "North-up"};
+        TextView[] mapBtns = new TextView[3];
+        for (int i = 0; i < 3; i++) {
             final int idx = i;
             TextView b = label(mapNames[i], 15, true, cInk);
             b.setGravity(Gravity.CENTER);
             b.setPadding(dp(8), dp(9), dp(8), dp(9));
             b.setOnClickListener(v -> {
-                store.setNavigationView(idx == 0);
+                store.setNavigationView(idx != 2);
+                store.setTiltView(idx == 0);
                 paintSegment(mapBtns, idx);
                 if (tripMap != null) {
-                    tripMap.setNavigation(idx == 0);
+                    tripMap.setNavigation(idx != 2);
+                    tripMap.setTilt(idx == 0);
                 }
                 if (fullMap != null) {
-                    fullMap.setNavigation(idx == 0);
+                    fullMap.setNavigation(idx != 2);
+                    fullMap.setTilt(idx == 0);
+                }
+                if (pipMap != null) {
+                    pipMap.setNavigation(idx != 2);
+                    pipMap.setTilt(idx == 0);
                 }
                 toast(idx == 0
-                        ? "Navigation view \u2014 heading up."
+                        ? "Navigation view \u2014 tilted, heading up."
+                        : idx == 1
+                        ? "Flat view \u2014 heading up."
                         : "North-up view.");
             });
             mapBtns[i] = b;
             mapSeg.addView(b, new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         }
-        paintSegment(mapBtns, store.navigationView() ? 0 : 1);
+        paintSegment(mapBtns, !store.navigationView() ? 2
+                : store.tiltView() ? 0 : 1);
         mapCard.addView(mapSeg);
 
         // GPS update interval (Auto adaptive or fixed seconds)

@@ -229,18 +229,59 @@ public final class Geo {
     }
 
     /**
-     * Heading the map should face. While moving with a known
-     * bearing it is that bearing; with no bearing ever, or after
-     * being stopped a while, it eases back to north (0) instead
-     * of spinning at every traffic stop.
+     * Heading the map should face: the known bearing, held even
+     * while stopped (traffic, terminal, trip just started) so
+     * navigation never falls back to a flat north-up map with a
+     * blue dot. North only when no bearing is known at all.
      */
     public static double navTargetBearing(double bearingDeg,
                                           double speedMps,
                                           long msSinceMoving) {
         if (Double.isNaN(bearingDeg)) return 0;
-        if (speedMps >= 1.2) return (bearingDeg + 360.0) % 360.0;
-        if (msSinceMoving > 20_000) return 0;
         return (bearingDeg + 360.0) % 360.0;
+    }
+
+    // --- Pseudo-3D navigation tilt (Google-Maps / GTA view) ---
+    // Ground-plane perspective around the rider anchor: a point
+    // d px ahead (up-screen) lands at
+    //   y' = -d*cos(tilt) / (1 + d*sin(tilt)/focal)
+    //   x' =  x         / (1 + d*sin(tilt)/focal)
+    // so the far field compresses toward a horizon and the road
+    // ahead reads like a tilted 3D view. It is a projective
+    // transform, so one canvas Matrix tilts tiles, route and
+    // radius coherently; markers are drawn upright afterwards
+    // at tiltProject()ed positions.
+    public static final double TILT_DEG = 42.0;
+
+    /** Focal length (px) for a viewport height: horizon sits
+     *  safely above the top edge, bottom never inverts. */
+    public static double tiltFocal(double heightPx) {
+        return Math.max(200.0, heightPx * 1.6);
+    }
+
+    /** Project a point relative to the anchor through the tilt.
+     *  tilt01 eases 0 (flat) to 1 (full tilt). Returns {x, y}. */
+    public static double[] tiltProject(double x, double y,
+                                       double heightPx,
+                                       double tilt01) {
+        if (tilt01 <= 0.001) return new double[]{x, y};
+        double t = Math.toRadians(TILT_DEG * Math.min(1, tilt01));
+        double w = 1.0 - y * Math.sin(t) / tiltFocal(heightPx);
+        if (w < 0.2) w = 0.2;
+        return new double[]{x / w, y * Math.cos(t) / w};
+    }
+
+    /** Map-space distance (px) ahead that the top edge shows
+     *  under tilt: how much extra tile coverage to draw. */
+    public static double tiltAheadPx(double anchorY,
+                                     double heightPx,
+                                     double tilt01) {
+        if (tilt01 <= 0.001) return anchorY;
+        double t = Math.toRadians(TILT_DEG * Math.min(1, tilt01));
+        double denom = Math.cos(t)
+                - anchorY * Math.sin(t) / tiltFocal(heightPx);
+        if (denom < 0.15) denom = 0.15;
+        return anchorY / denom;
     }
 
     /**

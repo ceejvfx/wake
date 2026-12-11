@@ -7,6 +7,9 @@ import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.DashPathEffect;
+import android.graphics.LinearGradient;
+import android.graphics.Matrix;
+import android.graphics.Shader;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.Rect;
@@ -114,6 +117,12 @@ public class MapView extends View {
     private double speedMps = -1;
     private double distToTurnM = -1;
     private double shownBearing; // smoothed heading on screen
+    // Pseudo-3D tilt: eased 0 (flat) -> 1 (full navigation
+    // tilt) so entering PiP / starting a trip glides into the
+    // tilted view instead of snapping.
+    private boolean tiltMode = true;
+    private double shownTilt;
+    private double lastBearing = Double.NaN; // held while stopped
     private double targetZoomF = -1; // smoothed nav zoom
     private long lastMovingAt;
     private long lastFrameAt;
@@ -335,6 +344,12 @@ public class MapView extends View {
         fitTrip();
     }
 
+    /** Tilted pseudo-3D navigation view on/off (flat = off). */
+    public void setTilt(boolean b) {
+        tiltMode = b;
+        invalidate();
+    }
+
     /** Follow camera on/off (pan turns it off, Recenter on). */
     public void setAutoCamera(boolean b) {
         autoCamera = b;
@@ -343,6 +358,7 @@ public class MapView extends View {
 
     public void setBearing(double bearingDeg, double speed) {
         gpsBearing = bearingDeg;
+        if (!Double.isNaN(bearingDeg)) lastBearing = bearingDeg;
         speedMps = speed;
         if (speed >= 1.2) lastMovingAt = System.currentTimeMillis();
         if (autoCamera) applyCamera();
@@ -367,9 +383,11 @@ public class MapView extends View {
     private double computeKnownBearing() {
         if (!Double.isNaN(gpsBearing)) return gpsBearing;
         if (!Double.isNaN(moveBearing)) return moveBearing;
+        if (!Double.isNaN(lastBearing)) return lastBearing;
         RouteLogic.Route r = activeRoute();
         if (r != null && r.points() > 1 && hasUser) {
-            // Aim at a route point a little ahead of the rider.
+            // Aim at a route point a little ahead of the rider,
+            // so the arrow + heading exist before moving.
             for (int k = 0; k < r.points(); k++) {
                 if (Geo.distanceMeters(userLat, userLon,
                         r.lats[k], r.lons[k]) > 40) {
@@ -378,17 +396,26 @@ public class MapView extends View {
                 }
             }
         }
+        if (hasUser && hasDest && Geo.distanceMeters(
+                userLat, userLon, destLat, destLon) > 10) {
+            return Geo.bearingDegrees(userLat, userLon,
+                    destLat, destLon);
+        }
         return Double.NaN;
     }
 
     private boolean navActive() {
+        // Heading-up for the whole trip, stopped or moving:
+        // the old speed/20s gate dropped PiP back to a flat
+        // north-up map with a blue dot at every stop.
         navActiveCached = navMode && !northUpOverride && tripMode
                 && hasUser && autoCamera
-                && !Double.isNaN(knownBearing())
-                && (speedMps >= 1.2
-                    || System.currentTimeMillis() - lastMovingAt
-                            <= 20_000);
+                && !Double.isNaN(knownBearing());
         return navActiveCached;
+    }
+
+    private boolean tiltActive() {
+        return tiltMode && navActiveCached;
     }
 
     /** Screen anchor of the map center geo point. In navigation
@@ -396,7 +423,7 @@ public class MapView extends View {
     private float anchorX() { return getWidth() / 2f; }
     private float anchorY() {
         return navActiveCached
-                ? getHeight() * (compact ? 0.58f : 0.62f)
+                ? getHeight() * (compact ? 0.64f : 0.66f)
                 : getHeight() / 2f;
     }
     public void setRadiusM(double m) { radiusM = m; invalidate(); }
@@ -426,6 +453,7 @@ public class MapView extends View {
                         lat, lon) > 12) {
             moveBearing = Geo.bearingDegrees(prevUserLat,
                     prevUserLon, lat, lon);
+            lastBearing = moveBearing;
             prevUserLat = lat; prevUserLon = lon;
         } else if (Double.isNaN(prevUserLat)) {
             prevUserLat = lat; prevUserLon = lon;
@@ -719,7 +747,47 @@ public class MapView extends View {
                     * Math.min(1.0, dt * 2.5);
             moving = true;
         }
+        double tiltTarget = tiltActive() ? 1.0 : 0.0;
+        if (Math.abs(tiltTarget - shownTilt) > 0.005) {
+            shownTilt += (tiltTarget - shownTilt)
+                    * Math.min(1.0, dt * 3.0);
+            moving = true;
+        } else {
+            shownTilt = tiltTarget;
+        }
         if (moving) postInvalidateDelayed(16);
+    }
+
+    /**
+     * Scene transform: heading-up rotation around the anchor,
+     * then the pseudo-3D ground-plane tilt (projective matrix,
+     * see Geo.tiltProject). Tiles, route and radius draw under
+     * it; markers draw upright at screenProj() positions.
+     */
+    private Matrix sceneMatrix() {
+        Matrix m = new Matrix();
+        m.postRotate((float) -shownBearing, anchorX(), anchorY());
+        if (shownTilt > 0.001) {
+            double t = Math.toRadians(
+                    Geo.TILT_DEG * Math.min(1, shownTilt));
+            Matrix tilt = new Matrix();
+            tilt.setValues(new float[]{
+                    1f, 0f, 0f,
+                    0f, (float) Math.cos(t), 0f,
+                    0f, (float) (-Math.sin(t)
+                            / Geo.tiltFocal(getHeight())), 1f});
+            tilt.preTranslate(-anchorX(), -anchorY());
+            tilt.postTranslate(anchorX(), anchorY());
+            m.postConcat(tilt);
+        }
+        return m;
+    }
+
+    /** Geo point -> final screen px (rotation + tilt applied). */
+    private float[] screenProj(double lat, double lon) {
+        float[] pt = {projX(lon), projY(lat)};
+        sceneMatrix().mapPoints(pt);
+        return pt;
     }
 
     @Override
@@ -740,17 +808,20 @@ public class MapView extends View {
         // Rotated (heading-up) view needs tiles out to the
         // corners: cover the diagonal, not just w x h.
         double diag = Math.hypot(w, h);
+        // Tilt shows much farther ahead than the flat view:
+        // cover the extra ground toward the horizon.
+        double aheadPx = Geo.tiltAheadPx(anchorY(), h, shownTilt);
+        int extraAhead = (int) Math.max(0,
+                (aheadPx - diag / 2) / tilePx) + 1;
         int tilesX = (int) (diag / tilePx) + 3;
-        int tilesY = (int) (diag / tilePx) + 3;
+        int tilesY = (int) (diag / tilePx) + 3 + extraAhead;
         int x0 = (int) Math.floor(cx) - tilesX / 2;
-        int y0 = (int) Math.floor(cy) - tilesY / 2;
+        int y0 = (int) Math.floor(cy) - tilesY / 2 - extraAhead / 2;
         int max = 1 << zb;
         long now = System.currentTimeMillis();
         boolean fading = false;
         c.save();
-        if (Math.abs(shownBearing) > 0.01) {
-            c.rotate((float) -shownBearing, anchorX(), anchorY());
-        }
+        c.concat(sceneMatrix());
 
         for (int tx = x0; tx < x0 + tilesX; tx++) {
             for (int ty = y0; ty < y0 + tilesY; ty++) {
@@ -807,6 +878,18 @@ public class MapView extends View {
 
         if (tripMode) drawTripOverlay(c);
         c.restore();
+        if (shownTilt > 0.01) {
+            // Horizon fade: far field melts into the map tone.
+            int fadeTop = dark ? 0xCC2A2D30 : 0xCCE8E4DC;
+            int fadeBot = dark ? 0x002A2D30 : 0x00E8E4DC;
+            paint.setStyle(Paint.Style.FILL);
+            paint.setShader(new LinearGradient(0, 0, 0,
+                    h * 0.38f, fadeTop, fadeBot,
+                    Shader.TileMode.CLAMP));
+            c.drawRect(0, 0, w, h * 0.38f, paint);
+            paint.setShader(null);
+        }
+        if (tripMode) drawTripMarkers(c);
 
         if (!compact) {
             drawZoomButtons(c);
@@ -841,12 +924,9 @@ public class MapView extends View {
      * flag waves).
      */
     private void drawDestinationMarker(Canvas c, float px, float py) {
-        // Counter-rotate so C2 stays upright heading-up, and
-        // shrink her in the PiP window.
+        // Drawn upright in screen space (never tilted/squashed),
+        // shrunk in the PiP window.
         c.save();
-        if (Math.abs(shownBearing) > 0.01) {
-            c.rotate((float) shownBearing, px, py);
-        }
         float ms = compact ? 0.55f : 1f;
         float t = (System.currentTimeMillis() % 2400) / 2400f;
 
@@ -984,10 +1064,10 @@ public class MapView extends View {
                 // Thick route ahead: white casing + violet core,
                 // readable at a glance like a game minimap.
                 paint.setPathEffect(null);
-                paint.setStrokeWidth((compact ? 9 : 13) * dp);
+                paint.setStrokeWidth((compact ? 11 : 13) * dp);
                 paint.setColor(0xE6FFFFFF);
                 c.drawPath(path, paint);
-                paint.setStrokeWidth((compact ? 6 : 9) * dp);
+                paint.setStrokeWidth((compact ? 7.5f : 9) * dp);
                 paint.setColor(0xFF7C3AED);
                 c.drawPath(path, paint);
                 paint.setStrokeWidth((compact ? 2 : 3) * dp);
@@ -1020,12 +1100,30 @@ public class MapView extends View {
             paint.setColor(0xFF007AFF);
             c.drawCircle(px, py, rPx, paint);
             paint.setStyle(Paint.Style.FILL);
-            drawDestinationMarker(c, px, py);
+        }
+    }
+
+    /**
+     * Markers in upright screen space (positions projected
+     * through rotation + tilt): C2 at the stop and the rider
+     * puck never squash with the tilted ground plane.
+     */
+    private void drawTripMarkers(Canvas c) {
+        if (hasDest) {
+            float[] d = screenProj(destLat, destLon);
+            // Only when on/near screen: far ahead under tilt she
+            // compresses toward the horizon like the map does.
+            if (d[0] > -80 * dp && d[0] < getWidth() + 80 * dp
+                    && d[1] > -80 * dp
+                    && d[1] < getHeight() + 80 * dp) {
+                drawDestinationMarker(c, d[0], d[1]);
+            }
             postInvalidateDelayed(60); // flag wave
         }
         if (hasUser) {
-            float ux = projX(userLon), uy = projY(userLat);
-            float us = compact ? 0.75f : 1f;
+            float[] u = screenProj(userLat, userLon);
+            float ux = u[0], uy = u[1];
+            float us = compact ? 0.9f : 1f;
             // Accuracy halo, sized from real GPS accuracy.
             double mppU = Geo.metersPerPixelF(userLat, zoomF);
             float halo = accuracyM > 0
@@ -1045,13 +1143,16 @@ public class MapView extends View {
             c.drawCircle(ux, uy + 2 * dp * us, 17 * dp * us, paint);
             paint.setColor(Color.WHITE);
             c.drawCircle(ux, uy, 17 * dp * us, paint);
-            if (navActiveCached || Math.abs(shownBearing) > 0.01) {
-                // Navigation arrow, always pointing up-screen
-                // (the direction of travel, heading-up).
+            {
+                // Navigation arrow ALWAYS during a trip, never
+                // a blue dot: up-screen heading-up, pointing
+                // along the bearing north-up, held while
+                // stopped via the bearing fallbacks.
+                double kb = knownBearing();
+                double arrowDeg = Double.isNaN(kb) ? 0
+                        : kb - shownBearing;
                 c.save();
-                if (Math.abs(shownBearing) > 0.01) {
-                    c.rotate((float) shownBearing, ux, uy);
-                }
+                c.rotate((float) arrowDeg, ux, uy);
                 float a = 14.5f * dp * us;
                 Path arrow = new Path();
                 arrow.moveTo(ux, uy - a);
@@ -1069,18 +1170,10 @@ public class MapView extends View {
                 paint.setColor(0xFF007AFF);
                 c.drawPath(arrow, paint);
                 c.restore();
-            } else {
-                paint.setColor(0xFF007AFF);
-                c.drawCircle(ux, uy, 10 * dp * us, paint);
-                paint.setColor(Color.WHITE);
-                c.drawCircle(ux, uy, 4 * dp * us, paint);
             }
-            // Current road name chip under the puck.
+            // Current road name chip under the puck (upright).
             if (!currentRoad.isEmpty()) {
                 c.save();
-                if (Math.abs(shownBearing) > 0.01) {
-                    c.rotate((float) shownBearing, ux, uy);
-                }
                 String road = currentRoad.length() > 26
                         ? currentRoad.substring(0, 25) + "\u2026"
                         : currentRoad;
