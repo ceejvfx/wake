@@ -22,7 +22,7 @@ import java.security.MessageDigest;
  * The family's shared update system: once a day at most, and
  * only while online, the app reads the shared CJVFX catalogue
  * and compares its own entry (id "wake", matched by package
- * name com.cjd.wake) against the installed copy. A newer
+ * name com.cjd.ziijhaywake) against the installed copy. A newer
  * version is offered once ("Update found", Update now / Later);
  * downloads are checked against the catalogue's SHA-256 before
  * the system installer ever sees them. A healthy catalogue that
@@ -67,7 +67,7 @@ public final class UpdateChecker {
             return ctx.getPackageManager()
                     .getPackageInfo(ctx.getPackageName(), 0).versionName;
         } catch (Exception e) {
-            return "0.9";
+            return "0.10";
         }
     }
 
@@ -82,6 +82,7 @@ public final class UpdateChecker {
     /** The once-a-day automatic check; silent in every outcome
      *  except that a found update is remembered for the popup. */
     public static void maybeCheck(final Context ctx, final Runnable onDone) {
+        try {
         SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         long last = sp.getLong("last_check", 0);
         if (System.currentTimeMillis() - last < DAY_MS || !online(ctx)) {
@@ -92,6 +93,9 @@ public final class UpdateChecker {
         checkNow(ctx, (result, entry) -> {
             if (onDone != null) onDone.run();
         });
+        } catch (Throwable ignored) {
+            // An update check must never take the app down.
+        }
     }
 
     /** A full check right now (the manual button, and the daily
@@ -124,9 +128,12 @@ public final class UpdateChecker {
                         result = 1;
                     }
                 }
-            } catch (Exception ignored) {
+            } catch (Throwable ignored) {
             }
-            if (callback != null) callback.onResult(result, entry);
+            try {
+                if (callback != null) callback.onResult(result, entry);
+            } catch (Throwable ignored) {
+            }
         }, "wake-update-check").start();
     }
 

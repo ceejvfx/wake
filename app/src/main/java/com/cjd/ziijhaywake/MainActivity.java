@@ -116,10 +116,10 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
         store = new Store(this);
         offlineMaps = new OfflineMaps(this);
         applyTheme();
-        super.onCreate(savedInstanceState);
         buildShell();
         TripState.get().setListener(() -> runOnUiThread(this::refreshTrip));
         // Resume UI state if a trip is already running.
@@ -139,13 +139,20 @@ public class MainActivity extends Activity {
         handleAutostartExtra(getIntent());
         // Family update pattern: a quiet daily check, then the
         // one-popup-per-version offer.
-        UpdateChecker.maybeCheck(this, () -> runOnUiThread(() -> {
-            Catalogue.Entry e = UpdateChecker.pendingUpdate(this);
-            if (e != null && !UpdateChecker.popupShown(this, e.versionCode)) {
-                UpdateChecker.markPopupShown(this, e.versionCode);
-                showUpdateDialog(e);
-            }
-        }));
+        try {
+            UpdateChecker.maybeCheck(this, () -> runOnUiThread(() -> {
+                try {
+                    if (isFinishing() || isDestroyed()) return;
+                    Catalogue.Entry e = UpdateChecker.pendingUpdate(this);
+                    if (e != null && !UpdateChecker.popupShown(this, e.versionCode)) {
+                        UpdateChecker.markPopupShown(this, e.versionCode);
+                        showUpdateDialog(e);
+                    }
+                } catch (Throwable ignored) {
+                }
+            }));
+        } catch (Throwable ignored) {
+        }
     }
 
     private void showUpdateDialog(final Catalogue.Entry entry) {
@@ -2452,7 +2459,7 @@ public class MainActivity extends Activity {
         LinearLayout about = card(page);
         about.addView(label("About", 17, true, cInk));
         TextView aboutText = label(
-                "Wake by CJVFX v0.9\nWake up at your stop.\n\n"
+                "Wake by CJVFX v0.10\nWake up at your stop.\n\n"
                 + "Made by Carl Justine Dagohoy / CJVFX\n\n"
                 + "Map data \u00A9 OpenStreetMap contributors; "
                 + "road routes by OSRM when online, cached for "
