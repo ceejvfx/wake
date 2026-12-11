@@ -74,6 +74,38 @@ public class TestWake {
         check("clamp high", Geo.clampRadius(99999) == 5000);
         check("clamp mid", Geo.clampRadius(500) == 500);
 
+        // Fractional zoom: base level + scale continuity
+        check("baseZoom floor", Geo.baseZoom(15.9) == 15
+                && Geo.baseZoom(16.0) == 16);
+        check("tileScale range", near(Geo.tileScale(15.0), 1.0, 1e-9)
+                && near(Geo.tileScale(15.5), Math.sqrt(2), 1e-9)
+                && Geo.tileScale(15.99) < 2.0);
+        check("zoom clamp", Geo.clampZoom(25) == 19
+                && Geo.clampZoom(1) == 3);
+        // Fractional tile coords match integer at whole levels
+        check("frac tile x matches int",
+                near(Geo.lonToTileXF(121.0437, 15.0),
+                        Geo.lonToTileX(121.0437, 15), 1e-9));
+        check("frac tile y roundtrip",
+                near(Geo.tileYFToLat(Geo.latToTileYF(14.676, 15.4), 15.4),
+                        14.676, 1e-9));
+        // Continuity across a level boundary: world-pixel position
+        // of a point barely changes from 15.99 to 16.01 relative
+        // scale (ratio = 2^0.02, no jump).
+        double pxA = Geo.lonToTileXF(121.05, 15.99);
+        double pxB = Geo.lonToTileXF(121.05, 16.01);
+        check("zoom continuity", near(pxB / pxA, Math.pow(2, 0.02), 1e-9));
+        // Parent tile quadrants for placeholders
+        int[] par = Geo.parentTile(7, 11);
+        check("parent tile", par[0] == 3 && par[1] == 5
+                && par[2] == 1 && par[3] == 1);
+        int[] par2 = Geo.parentTile(8, 10);
+        check("parent tile even", par2[0] == 4 && par2[1] == 5
+                && par2[2] == 0 && par2[3] == 0);
+        check("mpp frac halves per level", near(
+                Geo.metersPerPixelF(14.676, 15.0)
+                        / Geo.metersPerPixelF(14.676, 16.0), 2.0, 1e-9));
+
         // Tile math round-trip
         double tx = Geo.lonToTileX(121.0437, 15);
         check("tile x roundtrip",

@@ -9,6 +9,7 @@ import android.graphics.Color;
 import android.graphics.DashPathEffect;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
@@ -20,6 +21,8 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.HashMap;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
@@ -46,12 +49,23 @@ public class MapView extends View {
     private static final int TILE = 256;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint bmpPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
-    private final Map<String, Bitmap> cache = new HashMap<>();
-    private final Set<String> loading = new HashSet<>();
+    // Decoded-tile LRU shared by every map surface (trip +
+    // full-screen + editor), so zooming never re-decodes what a
+    // sibling map already has. Byte-budgeted, evicts oldest only
+    // (the old code cleared the WHOLE cache past 120 tiles, which
+    // blanked the map mid-zoom).
+    private static final long TILE_CACHE_BUDGET = 48L * 1024 * 1024;
+    private static final LinkedHashMap<String, Bitmap> cache =
+            new LinkedHashMap<>(256, 0.75f, true);
+    private static long cacheBytes;
+    // When each tile finished loading, for a short crossfade over
+    // its stretched parent placeholder.
+    private static final Map<String, Long> tileLoadedAt = new HashMap<>();
+    private static final Set<String> loading = new HashSet<>();
     // Failed tiles wait before retrying, so offline maps never
     // spam the network on every redraw.
-    private final Map<String, Long> tileRetryAfter = new HashMap<>();
-    private final ExecutorService io = Executors.newFixedThreadPool(3);
+    private static final Map<String, Long> tileRetryAfter = new HashMap<>();
+    private static final ExecutorService io = Executors.newFixedThreadPool(4);
     private final ExecutorService routeIo =
             Executors.newSingleThreadExecutor();
     private final Context appCtx;
@@ -62,7 +76,22 @@ public class MapView extends View {
     private final float dp;
 
     private double centerLat = 14.6760, centerLon = 121.0437; // Quezon City
-    private int zoom = 15;
+    // Continuous fractional zoom (Google-Maps style): pinch moves
+    // through 15.0 -> 15.4 -> 16.0 smoothly, tiles from the base
+    // level scale up meanwhile, so there is never a jump to a
+    // blank/black screen while the next level loads.
+    private double zoomF = 15.0;
+    private long lastPrefetchAt;
+    private int lastPrefetchZoom = -1;
+    // Animated zoom (double-tap / +/- buttons)
+    private double animFromZoom, animToZoom;
+    private double animFocusLat, animFocusLon;
+    private float animFocusX, animFocusY;
+    private long animStartMs;
+    private boolean animating;
+    private long lastTapUpAt;
+    private float lastTapX, lastTapY;
+    private Runnable pendingTap;
     private double radiusM = 500;
     private boolean showPin = true;
     private Listener listener;
@@ -111,23 +140,100 @@ public class MapView extends View {
         tileDir.mkdirs();
         scaler = new ScaleGestureDetector(ctx,
                 new ScaleGestureDetector.SimpleOnScaleGestureListener() {
-                    private float acc = 1f;
                     @Override public boolean onScaleBegin(
                             ScaleGestureDetector d) {
                         notifyPan();
+                        animating = false;
                         return true;
                     }
                     @Override public boolean onScale(ScaleGestureDetector d) {
-                        acc *= d.getScaleFactor();
-                        if (acc > 1.6f && zoom < 19) { zoom++; acc = 1f; }
-                        else if (acc < 0.62f && zoom > 3) { zoom--; acc = 1f; }
-                        invalidate();
+                        double dz = Math.log(d.getScaleFactor())
+                                / Math.log(2.0);
+                        zoomAt(zoomF + dz, d.getFocusX(), d.getFocusY());
                         return true;
                     }
                 });
     }
 
     public void setListener(Listener l) { listener = l; }
+
+    /** Zoom to zoomF keeping the geo point under (fx, fy) fixed. */
+    private void zoomAt(double newZoomF, float fx, float fy) {
+        newZoomF = Geo.clampZoom(newZoomF);
+        if (getWidth() == 0 || Math.abs(newZoomF - zoomF) < 1e-6) {
+            zoomF = newZoomF;
+            invalidate();
+            return;
+        }
+        // Geo point currently under the focus pixel.
+        double cx = Geo.lonToTileXF(centerLon, zoomF)
+                + (fx - getWidth() / 2.0) / TILE;
+        double cy = Geo.latToTileYF(centerLat, zoomF)
+                + (fy - getHeight() / 2.0) / TILE;
+        double focusLon = Geo.tileXFToLon(cx, zoomF);
+        double focusLat = Geo.tileYFToLat(cy, zoomF);
+        zoomF = newZoomF;
+        // Recenter so that point lands back under the focus pixel.
+        double ncx = Geo.lonToTileXF(focusLon, zoomF)
+                - (fx - getWidth() / 2.0) / TILE;
+        double ncy = Geo.latToTileYF(focusLat, zoomF)
+                - (fy - getHeight() / 2.0) / TILE;
+        centerLon = Geo.tileXFToLon(ncx, zoomF);
+        centerLat = Math.max(-85, Math.min(85,
+                Geo.tileYFToLat(ncy, zoomF)));
+        invalidate();
+    }
+
+    /** Smooth animated zoom toward a target level (double-tap/+/-). */
+    private void animateZoomTo(double target, float fx, float fy) {
+        target = Geo.clampZoom(target);
+        animFromZoom = zoomF;
+        animToZoom = target;
+        animFocusX = fx; animFocusY = fy;
+        animStartMs = System.currentTimeMillis();
+        animating = true;
+        postInvalidateOnAnimation();
+    }
+
+    private void stepZoomAnimation() {
+        if (!animating) return;
+        float t = (System.currentTimeMillis() - animStartMs) / 280f;
+        if (t >= 1f) {
+            animating = false;
+            zoomAt(animToZoom, animFocusX, animFocusY);
+            notifyCenter();
+            return;
+        }
+        double e = 1 - Math.pow(1 - t, 3); // ease-out cubic
+        zoomAt(animFromZoom + (animToZoom - animFromZoom) * e,
+                animFocusX, animFocusY);
+        postInvalidateOnAnimation();
+    }
+
+    // +/- zoom buttons, bottom-left above the attribution.
+    private RectF zoomBtnRect(boolean plus) {
+        float s = 40 * dp, m = 12 * dp;
+        float bottom = getHeight() - 48 * dp;
+        float top = plus ? bottom - 2 * s - 8 * dp : bottom - s;
+        return new RectF(m, top, m + s, top + s);
+    }
+
+    private void drawZoomButtons(Canvas c) {
+        for (int i = 0; i < 2; i++) {
+            RectF r = zoomBtnRect(i == 0);
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(dark ? 0xE62C2C2E : 0xE6FFFFFF);
+            c.drawRoundRect(r, 10 * dp, 10 * dp, paint);
+            paint.setColor(dark ? Color.WHITE : 0xFF333333);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(2.2f * dp);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            float cx = r.centerX(), cy = r.centerY(), a = 8 * dp;
+            c.drawLine(cx - a, cy, cx + a, cy, paint);
+            if (i == 0) c.drawLine(cx, cy - a, cx, cy + a, paint);
+            paint.setStyle(Paint.Style.FILL);
+        }
+    }
     public void setShowPin(boolean b) { showPin = b; invalidate(); }
     public void setRadiusM(double m) { radiusM = m; invalidate(); }
     public double centerLat() { return centerLat; }
@@ -135,7 +241,7 @@ public class MapView extends View {
 
     public void centerOn(double lat, double lon, int z) {
         centerLat = lat; centerLon = lon;
-        if (z > 0) zoom = Math.max(3, Math.min(19, z));
+        if (z > 0) zoomF = Geo.clampZoom(z);
         invalidate();
         notifyCenter();
     }
@@ -321,13 +427,15 @@ public class MapView extends View {
     }
 
     private float projX(double lon) {
-        return (float) ((Geo.lonToTileX(lon, zoom)
-                - Geo.lonToTileX(centerLon, zoom)) * TILE + getWidth() / 2.0);
+        return (float) ((Geo.lonToTileXF(lon, zoomF)
+                - Geo.lonToTileXF(centerLon, zoomF)) * TILE
+                + getWidth() / 2.0);
     }
 
     private float projY(double lat) {
-        return (float) ((Geo.latToTileY(lat, zoom)
-                - Geo.latToTileY(centerLat, zoom)) * TILE + getHeight() / 2.0);
+        return (float) ((Geo.latToTileYF(lat, zoomF)
+                - Geo.latToTileYF(centerLat, zoomF)) * TILE
+                + getHeight() / 2.0);
     }
 
     /** Frame destination (+radius, +marker headroom) and user. */
@@ -359,16 +467,16 @@ public class MapView extends View {
             }
             best = z;
         }
-        zoom = best;
-        double midTx = (Geo.lonToTileX(aLon, zoom)
-                + Geo.lonToTileX(bLon, zoom)) / 2;
-        double midTy = (Geo.latToTileY(aLat, zoom)
-                + Geo.latToTileY(bLat, zoom)) / 2;
+        zoomF = best;
+        double midTx = (Geo.lonToTileX(aLon, best)
+                + Geo.lonToTileX(bLon, best)) / 2;
+        double midTy = (Geo.latToTileY(aLat, best)
+                + Geo.latToTileY(bLat, best)) / 2;
         // shift so the pair sits below the marker headroom
         midTy -= (padTop - padBot) / 2.0 / TILE;
-        centerLon = Geo.tileXToLon(midTx, zoom);
+        centerLon = Geo.tileXToLon(midTx, best);
         centerLat = Math.max(-85, Math.min(85,
-                Geo.tileYToLat(midTy, zoom)));
+                Geo.tileYToLat(midTy, best)));
         invalidate();
     }
 
@@ -378,41 +486,66 @@ public class MapView extends View {
 
     @Override
     protected void onDraw(Canvas c) {
+        stepZoomAnimation();
         int w = getWidth(), h = getHeight();
+        // Map-like neutral background (never a black flash): the
+        // pale tone of OSM land, slightly deeper in dark mode.
         paint.setStyle(Paint.Style.FILL);
-        paint.setColor(dark ? 0xFF1C1C1E : 0xFFE8E4DC);
+        paint.setColor(dark ? 0xFF2A2D30 : 0xFFE8E4DC);
         c.drawRect(0, 0, w, h, paint);
 
-        double cx = Geo.lonToTileX(centerLon, zoom);
-        double cy = Geo.latToTileY(centerLat, zoom);
-        int tilesX = w / TILE + 2, tilesY = h / TILE + 2;
+        int zb = Geo.baseZoom(zoomF);
+        float tilePx = (float) (TILE * Geo.tileScale(zoomF));
+        double cx = Geo.lonToTileX(centerLon, zb);
+        double cy = Geo.latToTileY(centerLat, zb);
+        int tilesX = (int) (w / tilePx) + 3;
+        int tilesY = (int) (h / tilePx) + 3;
         int x0 = (int) Math.floor(cx) - tilesX / 2;
         int y0 = (int) Math.floor(cy) - tilesY / 2;
-        int max = 1 << zoom;
+        int max = 1 << zb;
+        long now = System.currentTimeMillis();
+        boolean fading = false;
 
         for (int tx = x0; tx < x0 + tilesX; tx++) {
             for (int ty = y0; ty < y0 + tilesY; ty++) {
                 if (ty < 0 || ty >= max) continue;
                 int wx = ((tx % max) + max) % max;
-                float left = (float) ((tx - cx) * TILE + w / 2.0);
-                float top = (float) ((ty - cy) * TILE + h / 2.0);
-                Bitmap bmp = tile(zoom, wx, ty);
-                if (bmp != null) {
-                    c.drawBitmap(bmp, left, top, bmpPaint);
+                float left = (float) ((tx - cx) * tilePx + w / 2.0);
+                float top = (float) ((ty - cy) * tilePx + h / 2.0);
+                RectF dst = new RectF(left, top, left + tilePx,
+                        top + tilePx);
+                String key = zb + "/" + wx + "/" + ty;
+                Bitmap bmp = cacheGet(key);
+                if (bmp == null) {
+                    // Not loaded yet: stretch the parent (or
+                    // grandparent) tile quadrant, or shrink the
+                    // four child tiles, so the map is always a
+                    // picture — never blank, never black.
+                    drawPlaceholder(c, zb, wx, ty, dst);
+                    requestTile(zb, wx, ty);
                 } else {
-                    paint.setColor(dark ? 0xFF2C2C2E : 0xFFDDD8CC);
-                    paint.setStyle(Paint.Style.STROKE);
-                    paint.setStrokeWidth(1);
-                    c.drawRect(left, top, left + TILE, top + TILE, paint);
-                    paint.setStyle(Paint.Style.FILL);
+                    Long loadedAt = tileLoadedAt.get(key);
+                    int alpha = 255;
+                    if (loadedAt != null && now - loadedAt < 200) {
+                        // Crossfade the sharp tile in over its
+                        // stretched parent.
+                        drawPlaceholder(c, zb, wx, ty, dst);
+                        alpha = (int) (255 * (now - loadedAt) / 200);
+                        fading = true;
+                    }
+                    bmpPaint.setAlpha(alpha);
+                    c.drawBitmap(bmp, null, dst, bmpPaint);
+                    bmpPaint.setAlpha(255);
                 }
             }
         }
+        if (fading) postInvalidateDelayed(16);
+        maybePrefetch(zb, cx, cy);
 
         if (showPin && !tripMode) {
             float px = w / 2f, py = h / 2f;
             // radius circle
-            double mpp = Geo.metersPerPixel(centerLat, zoom);
+            double mpp = Geo.metersPerPixelF(centerLat, zoomF);
             float rPx = (float) (radiusM / mpp);
             paint.setColor(0x33007AFF);
             c.drawCircle(px, py, rPx, paint);
@@ -427,6 +560,8 @@ public class MapView extends View {
         }
 
         if (tripMode) drawTripOverlay(c);
+
+        drawZoomButtons(c);
 
         // attribution (required by OpenStreetMap)
         String attr = activeRoute() != null
@@ -563,7 +698,7 @@ public class MapView extends View {
         }
         if (hasDest) {
             float px = projX(destLon), py = projY(destLat);
-            double mpp = Geo.metersPerPixel(destLat, zoom);
+            double mpp = Geo.metersPerPixelF(destLat, zoomF);
             float rPx = (float) (radiusM / mpp);
             paint.setColor(0x33007AFF);
             c.drawCircle(px, py, rPx, paint);
@@ -599,33 +734,149 @@ public class MapView extends View {
         c.drawPath(star, paint);
     }
 
-    private Bitmap tile(int z, int x, int y) {
-        String key = z + "/" + x + "/" + y;
-        Bitmap bmp = cache.get(key);
-        if (bmp != null) return bmp;
-        if (loading.contains(key)) return null;
-        Long retryAfter = tileRetryAfter.get(key);
-        if (retryAfter != null
-                && System.currentTimeMillis() < retryAfter) {
-            return null; // offline backoff: no network spam
+    private static Bitmap cacheGet(String key) {
+        synchronized (cache) { return cache.get(key); }
+    }
+
+    private static void cachePut(String key, Bitmap bmp) {
+        synchronized (cache) {
+            Bitmap old = cache.put(key, bmp);
+            if (old != null) cacheBytes -= old.getByteCount();
+            cacheBytes += bmp.getByteCount();
+            Iterator<Map.Entry<String, Bitmap>> it =
+                    cache.entrySet().iterator();
+            while (cacheBytes > TILE_CACHE_BUDGET && it.hasNext()) {
+                Map.Entry<String, Bitmap> e = it.next();
+                if (e.getKey().equals(key)) continue;
+                cacheBytes -= e.getValue().getByteCount();
+                tileLoadedAt.remove(e.getKey());
+                it.remove();
+            }
         }
-        loading.add(key);
+    }
+
+    /**
+     * Draw a stand-in for a tile that has not loaded yet: the
+     * matching quadrant of its parent (or grandparent) tile
+     * stretched to fill, or its four child tiles shrunk when
+     * zooming out. Keeps a real map picture on screen at all
+     * times during zoom, like Google Maps.
+     */
+    private void drawPlaceholder(Canvas c, int z, int x, int y,
+                                 RectF dst) {
+        for (int up = 1; up <= 2 && z - up >= 0; up++) {
+            int pz = z - up;
+            int px = x >> up, py = y >> up;
+            Bitmap parent = cacheGet(pz + "/" + px + "/" + py);
+            if (parent == null) {
+                if (up == 1) requestTile(pz, px, py);
+                continue;
+            }
+            int div = 1 << up;
+            int sub = TILE / div;
+            int sx = (x & (div - 1)) * sub;
+            int sy = (y & (div - 1)) * sub;
+            c.drawBitmap(parent, new Rect(sx, sy, sx + sub, sy + sub),
+                    dst, bmpPaint);
+            return;
+        }
+        // Zooming out: children from the deeper level, if cached.
+        if (z < 19) {
+            boolean any = false;
+            for (int qx = 0; qx < 2; qx++) {
+                for (int qy = 0; qy < 2; qy++) {
+                    Bitmap child = cacheGet((z + 1) + "/"
+                            + (x * 2 + qx) + "/" + (y * 2 + qy));
+                    if (child == null) continue;
+                    any = true;
+                    float hw = dst.width() / 2, hh = dst.height() / 2;
+                    c.drawBitmap(child, null, new RectF(
+                            dst.left + qx * hw, dst.top + qy * hh,
+                            dst.left + (qx + 1) * hw,
+                            dst.top + (qy + 1) * hh), bmpPaint);
+                }
+            }
+            if (any) return;
+        }
+        // Truly nothing cached (first ever load): calm map-tone
+        // fill, no grid, no black.
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(dark ? 0xFF33373B : 0xFFDDD8CC);
+        c.drawRect(dst, paint);
+    }
+
+    /** Load a tile async (disk cache first, then network). */
+    private void requestTile(int z, int x, int y) {
+        if (z < 0 || z > 19) return;
+        int max = 1 << z;
+        if (y < 0 || y >= max) return;
+        x = ((x % max) + max) % max;
+        String key = z + "/" + x + "/" + y;
+        if (cacheGet(key) != null) return;
+        synchronized (loading) {
+            if (loading.contains(key)) return;
+            Long retryAfter = tileRetryAfter.get(key);
+            if (retryAfter != null
+                    && System.currentTimeMillis() < retryAfter) {
+                return; // offline backoff: no network spam
+            }
+            loading.add(key);
+        }
+        final int fz = z, fx = x, fy = y;
         io.execute(() -> {
-            Bitmap loaded = loadTile(z, x, y);
+            Bitmap loaded = loadTile(fz, fx, fy);
             post(() -> {
-                loading.remove(key);
+                synchronized (loading) { loading.remove(key); }
                 if (loaded != null) {
-                    tileRetryAfter.remove(key);
-                    if (cache.size() > 120) cache.clear();
-                    cache.put(key, loaded);
+                    synchronized (loading) {
+                        tileRetryAfter.remove(key);
+                    }
+                    cachePut(key, loaded);
+                    tileLoadedAt.put(key, System.currentTimeMillis());
                     invalidate();
                 } else {
-                    tileRetryAfter.put(key,
-                            System.currentTimeMillis() + 60_000);
+                    synchronized (loading) {
+                        tileRetryAfter.put(key,
+                                System.currentTimeMillis() + 60_000);
+                    }
                 }
             });
         });
-        return null;
+    }
+
+    /**
+     * Prefetch the ring around the view and the adjacent zoom
+     * levels near the center, so pinch zoom lands on tiles that
+     * are already decoded. Throttled; disk/network via requestTile.
+     */
+    private void maybePrefetch(int zb, double cx, double cy) {
+        long now = System.currentTimeMillis();
+        if (zb == lastPrefetchZoom && now - lastPrefetchAt < 1500) return;
+        lastPrefetchAt = now;
+        lastPrefetchZoom = zb;
+        int ccx = (int) Math.floor(cx), ccy = (int) Math.floor(cy);
+        int rx = getWidth() / TILE / 2 + 2;
+        int ry = getHeight() / TILE / 2 + 2;
+        for (int tx = ccx - rx; tx <= ccx + rx; tx++) {
+            requestTile(zb, tx, ccy - ry);
+            requestTile(zb, tx, ccy + ry);
+        }
+        for (int ty = ccy - ry; ty <= ccy + ry; ty++) {
+            requestTile(zb, ccx - rx, ty);
+            requestTile(zb, ccx + rx, ty);
+        }
+        // Adjacent levels around the center (where zoom heads).
+        for (int dz = -1; dz <= 1; dz += 2) {
+            int z2 = zb + dz;
+            if (z2 < 3 || z2 > 19) continue;
+            int px = (int) Math.floor(Geo.lonToTileX(centerLon, z2));
+            int py = (int) Math.floor(Geo.latToTileY(centerLat, z2));
+            for (int tx = px - 2; tx <= px + 2; tx++) {
+                for (int ty = py - 2; ty <= py + 2; ty++) {
+                    requestTile(z2, tx, ty);
+                }
+            }
+        }
     }
 
     private Bitmap loadTile(int z, int x, int y) {
@@ -668,6 +919,7 @@ public class MapView extends View {
         scaler.onTouchEvent(e);
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
+                animating = false;
                 lastX = downX = e.getX(); lastY = downY = e.getY();
                 moved = false; panNotified = false;
                 downAt = System.currentTimeMillis();
@@ -683,20 +935,57 @@ public class MapView extends View {
                             + Math.abs(e.getY() - downY) > 12 * dp) {
                         notifyPan();
                     }
-                    double cx = Geo.lonToTileX(centerLon, zoom) - dx / TILE;
-                    double cy = Geo.latToTileY(centerLat, zoom) - dy / TILE;
-                    centerLon = Geo.tileXToLon(cx, zoom);
+                    double cx = Geo.lonToTileXF(centerLon, zoomF)
+                            - dx / TILE;
+                    double cy = Geo.latToTileYF(centerLat, zoomF)
+                            - dy / TILE;
+                    centerLon = Geo.tileXFToLon(cx, zoomF);
                     centerLat = Math.max(-85, Math.min(85,
-                            Geo.tileYToLat(cy, zoom)));
+                            Geo.tileYFToLat(cy, zoomF)));
                     lastX = e.getX(); lastY = e.getY();
                     invalidate();
                 }
                 return true;
             case MotionEvent.ACTION_UP:
                 if (moved) notifyCenter();
-                if (!moved && tapListener != null
+                if (!moved
                         && System.currentTimeMillis() - downAt < 350) {
-                    tapListener.run();
+                    float ux = e.getX(), uy = e.getY();
+                    if (zoomBtnRect(true).contains(ux, uy)) {
+                        notifyPan();
+                        animateZoomTo(Math.floor(zoomF) + 1,
+                                getWidth() / 2f, getHeight() / 2f);
+                    } else if (zoomBtnRect(false).contains(ux, uy)) {
+                        notifyPan();
+                        animateZoomTo(Math.ceil(zoomF) - 1,
+                                getWidth() / 2f, getHeight() / 2f);
+                    } else {
+                        long now = System.currentTimeMillis();
+                        boolean doubleTap = now - lastTapUpAt < 300
+                                && Math.hypot(ux - lastTapX,
+                                        uy - lastTapY) < 48 * dp;
+                        if (doubleTap) {
+                            if (pendingTap != null) {
+                                removeCallbacks(pendingTap);
+                                pendingTap = null;
+                            }
+                            lastTapUpAt = 0;
+                            notifyPan();
+                            animateZoomTo(Math.floor(zoomF) + 1, ux, uy);
+                        } else {
+                            lastTapUpAt = now;
+                            lastTapX = ux; lastTapY = uy;
+                            if (tapListener != null) {
+                                // Brief wait so a second tap can
+                                // become a double-tap zoom instead.
+                                pendingTap = () -> {
+                                    pendingTap = null;
+                                    tapListener.run();
+                                };
+                                postDelayed(pendingTap, 260);
+                            }
+                        }
+                    }
                 }
                 performClick();
                 return true;

@@ -131,4 +131,65 @@ public final class Geo {
     public static double metersPerPixel(double lat, int zoom) {
         return 156543.03392 * Math.cos(Math.toRadians(lat)) / (1 << zoom);
     }
+
+    // --- Fractional (continuous) zoom, Google-Maps style ---
+    // The map zooms smoothly through fractional levels; tiles are
+    // drawn from the integer base level below, scaled up by
+    // tileScale (1..2), so the picture never jumps or blanks
+    // while the next level loads.
+
+    public static final double MIN_ZOOM = 3.0;
+    public static final double MAX_ZOOM = 19.0;
+
+    public static double clampZoom(double zoomF) {
+        return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, zoomF));
+    }
+
+    /** Integer tile level drawn for a fractional zoom. */
+    public static int baseZoom(double zoomF) {
+        return (int) Math.floor(clampZoom(zoomF));
+    }
+
+    /** Screen scale of base-level tiles: 2^(zoomF - base), 1..2. */
+    public static double tileScale(double zoomF) {
+        double z = clampZoom(zoomF);
+        return Math.pow(2.0, z - Math.floor(z));
+    }
+
+    /** Tile X at a fractional zoom (continuous world units). */
+    public static double lonToTileXF(double lon, double zoomF) {
+        return (lon + 180.0) / 360.0 * Math.pow(2.0, zoomF);
+    }
+
+    /** Tile Y at a fractional zoom (continuous world units). */
+    public static double latToTileYF(double lat, double zoomF) {
+        double r = Math.toRadians(Math.max(-85.05, Math.min(85.05, lat)));
+        return (1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI)
+                / 2 * Math.pow(2.0, zoomF);
+    }
+
+    public static double tileXFToLon(double x, double zoomF) {
+        return x / Math.pow(2.0, zoomF) * 360.0 - 180.0;
+    }
+
+    public static double tileYFToLat(double y, double zoomF) {
+        double n = Math.PI - 2 * Math.PI * y / Math.pow(2.0, zoomF);
+        return Math.toDegrees(Math.atan(Math.sinh(n)));
+    }
+
+    /** Ground meters per screen pixel at a fractional zoom. */
+    public static double metersPerPixelF(double lat, double zoomF) {
+        return 156543.03392 * Math.cos(Math.toRadians(lat))
+                / Math.pow(2.0, zoomF);
+    }
+
+    /**
+     * Parent tile (one level up) covering tile (x, y), returned as
+     * {parentX, parentY, quadrantX, quadrantY} where the quadrant
+     * is which quarter of the parent this tile occupies — used to
+     * stretch the parent as a placeholder while this tile loads.
+     */
+    public static int[] parentTile(int x, int y) {
+        return new int[]{x >> 1, y >> 1, x & 1, y & 1};
+    }
 }
