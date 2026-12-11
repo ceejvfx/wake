@@ -20,9 +20,6 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
-import android.os.VibrationEffect;
-import android.os.Vibrator;
-import android.os.VibratorManager;
 
 /**
  * Watches the trip in the background: adaptive GPS polling,
@@ -51,7 +48,6 @@ public class TripService extends Service implements LocationListener {
     private long startedAt;
     private boolean alarming;
     private MediaPlayer player;
-    private Vibrator vibrator;
     private PowerManager.WakeLock wakeLock;
     private long currentInterval = -1;
     private float currentMinDist = -1;
@@ -78,13 +74,6 @@ public class TripService extends Service implements LocationListener {
         store = new Store(this);
         lm = (LocationManager) getSystemService(LOCATION_SERVICE);
         handler = new Handler(Looper.getMainLooper());
-        if (Build.VERSION.SDK_INT >= 31) {
-            VibratorManager vm = (VibratorManager)
-                    getSystemService(VIBRATOR_MANAGER_SERVICE);
-            vibrator = vm != null ? vm.getDefaultVibrator() : null;
-        } else {
-            vibrator = (Vibrator) getSystemService(VIBRATOR_SERVICE);
-        }
         createChannels();
     }
 
@@ -251,10 +240,7 @@ public class TripService extends Service implements LocationListener {
                 .setAutoCancel(true)
                 .build();
         getSystemService(NotificationManager.class).notify(NOTIF_EARLY, n);
-        if (store.vibrateEnabled() && vibrator != null) {
-            vibrator.vibrate(VibrationEffect.createOneShot(250,
-                    VibrationEffect.DEFAULT_AMPLITUDE));
-        }
+        if (store.vibrateEnabled()) AlertVibration.buzz(this, 250);
     }
 
     private void startMissedAlarm(double dist) {
@@ -281,13 +267,15 @@ public class TripService extends Service implements LocationListener {
         TripState st = TripState.get();
         st.notifyChanged();
         acquireWakeLock();
-        if (store.vibrateEnabled() && vibrator != null) {
+        if (store.vibrateEnabled()) {
             // Missed stop: longer, harder pattern. Still respects
             // the alert-type setting (vibration/sound/both).
+            // Alarm-usage vibration so silent/DND cannot suppress
+            // it while the alarm sound rings (see AlertVibration).
             long[] pattern = missed
                     ? new long[]{0, 1000, 150, 1000, 150, 1400, 300}
                     : new long[]{0, 700, 250, 700, 250, 1000, 400};
-            vibrator.vibrate(VibrationEffect.createWaveform(pattern, 0));
+            AlertVibration.vibrateAlarm(this, pattern, 0);
         }
         if (store.soundEnabled()) startTone(missed);
         Intent i = new Intent(this, WakeActivity.class);
@@ -388,7 +376,7 @@ public class TripService extends Service implements LocationListener {
         alarming = false;
         getSystemService(NotificationManager.class).cancel(NOTIF_ALERT);
         stopTone();
-        if (vibrator != null) vibrator.cancel();
+        AlertVibration.cancel(this);
         if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
     }
 

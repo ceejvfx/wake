@@ -2862,6 +2862,17 @@ public class MainActivity extends Activity {
         }
         paintSegment(segBtns, store.alertType());
         alertCard.addView(seg);
+        TextView testVibration = softButton(alertCard, "Test vibration");
+        testVibration.setOnClickListener(v -> {
+            if (AlertVibration.test(this)) {
+                toast("Vibrating now \u2014 this is the wake-up "
+                        + "vibration. If you feel nothing, check your "
+                        + "phone's vibration intensity in system "
+                        + "Settings.");
+            } else {
+                toast("This phone reports no vibration motor.");
+            }
+        });
 
         // Tone + volume (used when sound is on)
         LinearLayout toneCard = card(page);
