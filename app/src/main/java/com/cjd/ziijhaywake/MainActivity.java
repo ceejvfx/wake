@@ -8,6 +8,9 @@ import android.app.PictureInPictureParams;
 import android.app.PendingIntent;
 import android.app.RemoteAction;
 import android.content.ComponentName;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.app.NotificationManager;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -22,6 +25,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.Icon;
 import android.media.AudioAttributes;
+import android.media.AudioManager;
 import android.media.MediaPlayer;
 import android.location.Location;
 import android.location.LocationListener;
@@ -42,6 +46,7 @@ import android.speech.tts.TextToSpeech;
 import android.util.Rational;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.WindowInsets;
 import android.view.Window;
 import android.view.View;
@@ -95,7 +100,7 @@ public class MainActivity extends Activity {
     private boolean dark;
 
     // theme colors resolved in applyTheme
-    private int cBg, cSurface, cInk, cInkSoft, cAccent, cLine, cGood, cError;
+    private int cBg, cSurface, cInk, cInkSoft, cAccent, cAccentSoft, cLine, cGood, cError;
 
     private MiniMascotView mascot;
     private TextView tripStatus;
@@ -185,6 +190,7 @@ public class MainActivity extends Activity {
         }
         showTab(TripState.get().active ? 1 : 0);
         if (!store.onboarded()) showOnboarding();
+        else maybeShowWhatsNewOrCrash();
         handleAutostartExtra(getIntent());
         // Family update pattern: a quiet daily check, then the
         // one-popup-per-version offer.
@@ -293,7 +299,16 @@ public class MainActivity extends Activity {
         cSurface = dark ? 0xFF1C1C1E : 0xFFFFFFFF;
         cInk = dark ? 0xFFFFFFFF : 0xFF000000;
         cInkSoft = dark ? 0xFFAEAEB2 : 0xFF636366;
-        cAccent = dark ? 0xFF0A84FF : 0xFF007AFF;
+        int[][] accents = {
+                {cAccent, 0xFFA78BFA, 0xFFF0EBFA},
+                {0xFF007AFF, 0xFF0A84FF, 0xFFE9F2FF},
+                {0xFF0E9594, 0xFF2DD4BF, 0xFFE0F5F4},
+                {0xFFF97316, 0xFFFB923C, 0xFFFFF0E4},
+                {0xFFEC4899, 0xFFF472B6, 0xFFFCE7F3}};
+        int[] acc = accents[Math.max(0,
+                Math.min(4, store.accentTheme()))];
+        cAccent = dark ? acc[1] : acc[0];
+        cAccentSoft = dark ? 0xFF2C2C2E : acc[2];
         cLine = dark ? 0xFF38383A : 0xFFDCDCE0;
         cGood = 0xFF34C759;
         cError = 0xFFFF3B30;
@@ -327,7 +342,7 @@ public class MainActivity extends Activity {
             TextView tv = label(names[i], 11, false, cInkSoft);
             tv.setGravity(Gravity.CENTER);
             tab.addView(tv);
-            tab.setOnClickListener(v -> showTab(idx));
+            tab.setOnClickListener(v -> { haptic(v); showTab(idx); });
             tabIcons[i] = iv;
             tabLabels[i] = tv;
             tabBar.addView(tab, new LinearLayout.LayoutParams(
@@ -355,6 +370,7 @@ public class MainActivity extends Activity {
         page.setPadding(dp(18), dp(18), dp(18), dp(28));
         scroll.addView(page);
         pageHost.addView(scroll);
+        animateIn(page);
         switch (idx) {
             case 0: buildPlaces(page); break;
             case 1: buildTrip(page); break;
@@ -414,7 +430,7 @@ public class MainActivity extends Activity {
     private TextView softButton(LinearLayout parent, String text) {
         TextView b = label(text, 16, true, cAccent);
         b.setGravity(Gravity.CENTER);
-        b.setBackground(rounded(dark ? 0xFF2C2C2E : 0xFFE9F2FF, 16));
+        b.setBackground(rounded(cAccentSoft, 16));
         b.setPadding(dp(16), dp(13), dp(16), dp(13));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -437,6 +453,122 @@ public class MainActivity extends Activity {
         Toast.makeText(this, s, Toast.LENGTH_LONG).show();
     }
 
+    private static int withAlpha(int color, int alpha) {
+        return (alpha << 24) | (color & 0x00FFFFFF);
+    }
+
+    private String appVersionName() {
+        try {
+            return getPackageManager()
+                    .getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private long appVersionCode() {
+        try {
+            android.content.pm.PackageInfo pi = getPackageManager()
+                    .getPackageInfo(getPackageName(), 0);
+            return Build.VERSION.SDK_INT >= 28
+                    ? pi.getLongVersionCode() : pi.versionCode;
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    /** Gentle tap feedback; respects the Settings toggle and
+     *  the system haptic setting (performHapticFeedback does). */
+    private void haptic(View v) {
+        if (v != null && store != null && store.haptics()) {
+            v.performHapticFeedback(
+                    HapticFeedbackConstants.KEYBOARD_TAP);
+        }
+    }
+
+    private boolean animationsEnabled() {
+        if (!store.animations()) return false;
+        try {
+            return Settings.Global.getFloat(getContentResolver(),
+                    Settings.Global.ANIMATOR_DURATION_SCALE, 1f) != 0f;
+        } catch (Exception e) {
+            return true;
+        }
+    }
+
+    private void animateIn(View v) {
+        if (!animationsEnabled()) return;
+        v.setAlpha(0f);
+        v.setTranslationY(dp(14));
+        v.animate().alpha(1f).translationY(0f)
+                .setDuration(240).start();
+    }
+
+    private static final String WHATS_NEW =
+            "Works offline \u2014 online just makes it better. "
+            + "Online: fresher maps, weather, updates.\n\n"
+            + "\u2022 Jeepney / Bus ride modes with honest ETA "
+            + "ranges (stops not counted, no fake traffic)\n"
+            + "\u2022 ETA from your real closing speed\n"
+            + "\u2022 Saved routes that work offline\n"
+            + "\u2022 Weather at your stop (Open-Meteo, only "
+            + "when you tap; cached after)\n"
+            + "\u2022 Accent themes, haptics, animations\n"
+            + "\u2022 Share trip snapshot, clearer that it is "
+            + "not live tracking\n"
+            + "\u2022 Safer wake alarm: fresh-GPS and accuracy "
+            + "checks, and GPS can no longer jump over your stop";
+
+    private void showWhatsNew() {
+        new AlertDialog.Builder(this)
+                .setTitle("What's new in Wake v" + appVersionName())
+                .setMessage(WHATS_NEW)
+                .setPositiveButton("Nice", null)
+                .show();
+    }
+
+    private void copyCrashReport() {
+        String report = store.lastCrashReport();
+        if (report.isEmpty()) {
+            toast("No crash report saved. Good news!");
+            return;
+        }
+        ClipboardManager cm = (ClipboardManager)
+                getSystemService(CLIPBOARD_SERVICE);
+        cm.setPrimaryClip(ClipData.newPlainText(
+                "Wake crash report", report));
+        toast("Crash report copied. Paste it wherever you "
+                + "report the problem.");
+    }
+
+    private void maybeShowWhatsNewOrCrash() {
+        if (store.crashUnseen()
+                && !store.lastCrashReport().isEmpty()) {
+            store.markCrashSeen();
+            new AlertDialog.Builder(this)
+                    .setTitle("Wake crashed last time")
+                    .setMessage("Sorry about that. A crash report "
+                            + "was saved on this phone only \u2014 "
+                            + "nothing was sent anywhere. Copy it "
+                            + "if you want to report the problem.")
+                    .setPositiveButton("Copy crash report",
+                            (d, w) -> copyCrashReport())
+                    .setNegativeButton("Dismiss", null)
+                    .show();
+            store.setLastSeenVersionCode(appVersionCode());
+            return;
+        }
+        long seen = store.lastSeenVersionCode();
+        long current = appVersionCode();
+        if (seen < current) {
+            // Fresh install (never onboarded): no popup.
+            // Existing user upgrading: show what's new once.
+            boolean upgrading = store.onboarded();
+            store.setLastSeenVersionCode(current);
+            if (upgrading) showWhatsNew();
+        }
+    }
+
     // ------------------------------------------------------------ onboarding
 
     private void showOnboarding() {
@@ -452,7 +584,9 @@ public class MainActivity extends Activity {
                 + "2. Start a trip before you ride, then sleep.\n"
                 + "3. Wake by CJVFX watches GPS quietly and wakes you "
                 + "when you are close.\n\n"
-                + "It works offline and saves battery by checking "
+                + "Works offline \u2014 online just makes it "
+                + "better. Online: fresher maps, weather, "
+                + "updates. It also saves battery by checking "
                 + "GPS rarely when you are far, often when near.",
                 15, false, cInkSoft);
         body.setPadding(0, dp(10), 0, 0);
@@ -468,20 +602,53 @@ public class MainActivity extends Activity {
     }
 
     private boolean hasLocationPermission() {
+        // Fine is best; coarse-only still works (degraded), so
+        // it must not be treated as a dead end.
+        return checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)
+                == PackageManager.PERMISSION_GRANTED
+                || checkSelfPermission(
+                        Manifest.permission.ACCESS_COARSE_LOCATION)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean hasFineLocation() {
         return checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)
                 == PackageManager.PERMISSION_GRANTED;
     }
 
+    private boolean hasNotificationPermission() {
+        return Build.VERSION.SDK_INT < 33
+                || checkSelfPermission(
+                        Manifest.permission.POST_NOTIFICATIONS)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    /** Full-screen wake screen readiness (Android 14+ can deny
+     *  USE_FULL_SCREEN_INTENT per app). */
+    private boolean canUseFullScreenIntent() {
+        if (Build.VERSION.SDK_INT < 34) return true;
+        NotificationManager nm =
+                getSystemService(NotificationManager.class);
+        return nm != null && nm.canUseFullScreenIntent();
+    }
+
+    private void openAppSettings() {
+        Intent i = new Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+        i.setData(Uri.parse("package:" + getPackageName()));
+        try { startActivity(i); } catch (Exception ignored) {}
+    }
+
     private void ensurePermissions() {
+        // One request at a time: asking for location and
+        // notifications back-to-back silently dropped the first
+        // request on many phones (permission dead-end, audit).
         if (!hasLocationPermission()) {
             requestPermissions(new String[]{
                     Manifest.permission.ACCESS_FINE_LOCATION,
                     Manifest.permission.ACCESS_COARSE_LOCATION},
                     REQ_LOCATION);
-        }
-        if (Build.VERSION.SDK_INT >= 33
-                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
-                != PackageManager.PERMISSION_GRANTED) {
+        } else if (!hasNotificationPermission()) {
             requestPermissions(new String[]{
                     Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIF);
         }
@@ -492,16 +659,44 @@ public class MainActivity extends Activity {
                                            int[] results) {
         super.onRequestPermissionsResult(code, perms, results);
         if (code == REQ_LOCATION) {
-            boolean granted = results.length > 0
-                    && results[0] == PackageManager.PERMISSION_GRANTED;
-            if (granted && pendingAfterLocation != null) {
+            if (hasLocationPermission()) {
                 Runnable r = pendingAfterLocation;
                 pendingAfterLocation = null;
-                r.run();
-            } else if (!granted) {
-                toast("Location permission is needed so the app can "
-                        + "tell when you reach your stop.");
+                if (r != null) r.run();
+                if (!hasFineLocation()) {
+                    toast("Approximate location only \u2014 Wake "
+                            + "works, but precise location wakes "
+                            + "you more accurately.");
+                }
+                ensurePermissions(); // notifications next, in turn
+            } else {
+                pendingAfterLocation = null;
+                boolean permanent = !shouldShowRequestPermissionRationale(
+                        Manifest.permission.ACCESS_FINE_LOCATION);
+                if (permanent) {
+                    // Denied for good: the system dialog will
+                    // never show again, so offer the real route.
+                    new AlertDialog.Builder(this)
+                            .setTitle("Location is off for Wake")
+                            .setMessage("Wake needs location to "
+                                    + "tell when you reach your "
+                                    + "stop. Android will not ask "
+                                    + "again, but you can allow it "
+                                    + "in Settings \u2192 Permissions "
+                                    + "\u2192 Location.")
+                            .setPositiveButton("Open app settings",
+                                    (d, w) -> openAppSettings())
+                            .setNegativeButton("Not now", null)
+                            .show();
+                } else {
+                    toast("Location permission is needed so the app "
+                            + "can tell when you reach your stop.");
+                }
             }
+        } else if (code == REQ_NOTIF && !hasNotificationPermission()) {
+            toast("Without notifications, the trip status and "
+                    + "early warning stay hidden. The wake screen "
+                    + "still appears.");
         }
     }
 
@@ -510,6 +705,83 @@ public class MainActivity extends Activity {
         else {
             pendingAfterLocation = r;
             ensurePermissions();
+        }
+    }
+
+    /** Readiness card: location, notifications, full-screen
+     *  wake screen, battery. Only shows fix buttons for what is
+     *  actually missing; no nagging when all is ready. */
+    private void readinessCard(LinearLayout page) {
+        boolean loc = hasLocationPermission();
+        boolean notif = hasNotificationPermission();
+        boolean fsi = canUseFullScreenIntent();
+        PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+        boolean batt = pm.isIgnoringBatteryOptimizations(getPackageName());
+        LinearLayout c = card(page);
+        boolean allReady = loc && notif && fsi && batt;
+        c.addView(label(allReady ? "Ready to wake you"
+                : "Wake readiness", 16, true,
+                allReady ? cGood : cInk));
+        StringBuilder sb = new StringBuilder();
+        sb.append(loc ? "\u2713 Location" : "\u2717 Location off");
+        if (loc && !hasFineLocation()) {
+            sb.append(" (approximate only)");
+        }
+        sb.append("\n").append(notif ? "\u2713 Notifications"
+                : "\u2717 Notifications off");
+        sb.append("\n").append(fsi
+                ? "\u2713 Full-screen wake screen"
+                : "\u2717 Full-screen wake screen not allowed "
+                        + "\u2014 the alarm may only show as a "
+                        + "notification");
+        sb.append("\n").append(batt ? "\u2713 Battery unrestricted"
+                : "\u2717 Battery may put Wake to sleep");
+        TextView body = label(sb.toString(), 14, false, cInkSoft);
+        body.setPadding(0, dp(4), 0, 0);
+        c.addView(body);
+        if (!loc || !notif) {
+            TextView b = softButton(c, "Allow permissions");
+            b.setOnClickListener(v -> {
+                haptic(v);
+                if (!loc && !shouldShowRequestPermissionRationale(
+                        Manifest.permission.ACCESS_FINE_LOCATION)
+                        && store.onboarded()) {
+                    openAppSettings();
+                } else {
+                    ensurePermissions();
+                }
+            });
+        }
+        if (!fsi) {
+            TextView b = softButton(c,
+                    "Allow full-screen wake screen");
+            b.setOnClickListener(v -> {
+                haptic(v);
+                try {
+                    Intent i = new Intent(Settings
+                            .ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT);
+                    i.setData(Uri.parse("package:" + getPackageName()));
+                    startActivity(i);
+                } catch (Exception e) {
+                    openAppSettings();
+                }
+            });
+        }
+        if (!batt) {
+            TextView b = softButton(c, "Allow unrestricted battery");
+            b.setOnClickListener(v -> {
+                haptic(v);
+                Intent i = new Intent(Settings
+                        .ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+                i.setData(Uri.parse("package:" + getPackageName()));
+                try { startActivity(i); }
+                catch (Exception e) {
+                    try {
+                        startActivity(new Intent(Settings
+                                .ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+                    } catch (Exception ignored) {}
+                }
+            });
         }
     }
 
@@ -530,6 +802,15 @@ public class MainActivity extends Activity {
                 15, false, cInkSoft);
         heroText.setGravity(Gravity.CENTER);
         hero.addView(heroText);
+        TextView offlineNote = label(
+                "Works offline \u2014 online just makes it better. "
+                + "Online: fresher maps, weather, updates.",
+                13, true, cAccent);
+        offlineNote.setGravity(Gravity.CENTER);
+        offlineNote.setPadding(dp(8), dp(8), dp(8), 0);
+        hero.addView(offlineNote);
+
+        weatherCard(page);
 
         placesHost = new LinearLayout(this);
         placesHost.setOrientation(LinearLayout.VERTICAL);
@@ -537,7 +818,216 @@ public class MainActivity extends Activity {
         refreshPlaces();
 
         TextView add = primaryButton(page, "Add a place");
-        add.setOnClickListener(v -> showAddPlace());
+        add.setOnClickListener(v -> { haptic(v); showAddPlace(); });
+        savedRoutesSection(page);
+    }
+
+    /** Weather at your stop: cache-first display, fetched only
+     *  on tap (Open-Meteo, online-only). Trips never need it. */
+    private void weatherCard(LinearLayout page) {
+        LinearLayout c = card(page);
+        c.addView(label("Weather at your stop", 16, true, cInk));
+        TextView body = label("", 14, false, cInkSoft);
+        body.setPadding(0, dp(4), 0, 0);
+        c.addView(body);
+        WeatherLogic.Weather cached = store.cachedWeather();
+        if (cached != null) {
+            body.setText(cached.label()
+                    + (cached.placeName.isEmpty() ? ""
+                            : " at " + cached.placeName)
+                    + " \u00B7 cached "
+                    + WeatherLogic.ageLabel(cached.fetchedAtMs,
+                            System.currentTimeMillis()));
+        } else {
+            body.setText("Online-only and optional \u2014 tap to "
+                    + "check. Your trip works offline either way.");
+        }
+        TextView btn = softButton(c, cached == null
+                ? "Check weather" : "Refresh weather");
+        btn.setOnClickListener(v -> {
+            haptic(v);
+            Store.Place target = TripState.get().active
+                    ? store.placeById(TripState.get().placeId)
+                    : store.lastPlace();
+            if (target == null) {
+                toast("Save a place first, then weather can "
+                        + "check your stop.");
+                return;
+            }
+            body.setText("Checking weather\u2026");
+            bg.execute(() -> {
+                WeatherLogic.Weather w = fetchWeather(target);
+                runOnUiThread(() -> {
+                    if (w != null) {
+                        store.saveWeather(w);
+                        body.setText(w.label() + " at "
+                                + target.name + " \u00B7 just now");
+                    } else {
+                        WeatherLogic.Weather old =
+                                store.cachedWeather();
+                        body.setText(old != null
+                                ? old.label() + " at "
+                                        + old.placeName
+                                        + " \u00B7 cached "
+                                        + WeatherLogic.ageLabel(
+                                                old.fetchedAtMs,
+                                                System.currentTimeMillis())
+                                        + " (no connection to refresh)"
+                                : "No connection \u2014 weather "
+                                        + "needs internet once. "
+                                        + "Your trip still works "
+                                        + "offline.");
+                    }
+                });
+            });
+        });
+    }
+
+    private WeatherLogic.Weather fetchWeather(Store.Place target) {
+        try {
+            HttpURLConnection conn = (HttpURLConnection) new URL(
+                    WeatherLogic.urlFor(target.lat, target.lon))
+                    .openConnection();
+            conn.setRequestProperty("User-Agent",
+                    OfflineMaps.USER_AGENT);
+            conn.setConnectTimeout(8000);
+            conn.setReadTimeout(8000);
+            if (conn.getResponseCode() != 200) return null;
+            StringBuilder sb = new StringBuilder();
+            try (BufferedReader br = new BufferedReader(
+                    new InputStreamReader(conn.getInputStream()))) {
+                String line;
+                while ((line = br.readLine()) != null) sb.append(line);
+            }
+            WeatherLogic.Weather w = WeatherLogic.parse(
+                    sb.toString(), System.currentTimeMillis());
+            if (w != null) w.placeName = target.name;
+            return w;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** Saved routes: road routes kept on the phone, offline. */
+    private void savedRoutesSection(LinearLayout page) {
+        List<Store.SavedRoute> routes = store.savedRoutes();
+        if (routes.isEmpty()) return;
+        TextView title = label("Saved routes", 20, true, cInk);
+        title.setPadding(dp(2), dp(20), 0, 0);
+        page.addView(title);
+        TextView note = label("Saved on this phone \u2014 "
+                + "they work offline.", 13, false, cInkSoft);
+        note.setPadding(dp(2), dp(2), 0, 0);
+        page.addView(note);
+        for (Store.SavedRoute r : routes) {
+            LinearLayout c = card(page);
+            c.addView(label(r.name, 17, true, cInk));
+            TextView sub = label("To " + r.placeName
+                    + (r.distanceM > 0 ? " \u00B7 "
+                            + Geo.formatDistance(r.distanceM)
+                            + " by road" : "")
+                    + " \u00B7 saved " + new SimpleDateFormat(
+                            "MMM d", Locale.US)
+                            .format(new Date(r.savedAt)),
+                    13, false, cInkSoft);
+            sub.setPadding(0, dp(3), 0, 0);
+            c.addView(sub);
+            TextView start = primaryButton(c,
+                    "Start trip to " + r.placeName);
+            start.setOnClickListener(v -> {
+                haptic(v);
+                Store.Place place = store.placeById(r.placeId);
+                if (place == null) {
+                    toast("That place was deleted. Save it again "
+                            + "to use this route.");
+                } else {
+                    // Restore geometry into the route cache so
+                    // the trip map uses it offline right away.
+                    try {
+                        getSharedPreferences("wake_route",
+                                Context.MODE_PRIVATE).edit()
+                                .putString(RouteLogic.cacheKeyFor(
+                                        r.destLat, r.destLon),
+                                        r.encodedRoute).apply();
+                    } catch (Exception ignored) {}
+                    startTrip(place);
+                }
+            });
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            TextView steps = smallButton(row, "View steps");
+            steps.setOnClickListener(v -> {
+                haptic(v);
+                showSavedRouteSteps(r);
+            });
+            TextView del = smallButton(row, "Delete");
+            del.setTextColor(cError);
+            del.setOnClickListener(v -> {
+                haptic(v);
+                store.deleteSavedRoute(r.id);
+                showTab(0);
+            });
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            rlp.topMargin = dp(10);
+            c.addView(row, rlp);
+        }
+    }
+
+    private void showSavedRouteSteps(Store.SavedRoute r) {
+        RouteLogic.Route route = RouteLogic.decode(r.encodedRoute);
+        if (route == null || route.steps.isEmpty()) {
+            toast("No steps saved for this route.");
+            return;
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append(TripLogic.rideModeNote(store.rideMode()))
+                .append("\n\n");
+        for (RouteLogic.Step step : route.steps) {
+            sb.append("\u2022 ").append(NavLogic.instruction(step));
+            if (step.distanceM > 0
+                    && !"arrive".equals(step.type)) {
+                sb.append(" (").append(
+                        Geo.formatDistance(step.distanceM))
+                        .append(")");
+            }
+            sb.append("\n");
+        }
+        ScrollView scroll = new ScrollView(this);
+        TextView body = label(sb.toString(), 15, false, cInk);
+        body.setPadding(dp(22), dp(10), dp(22), dp(10));
+        scroll.addView(body);
+        new AlertDialog.Builder(this)
+                .setTitle(r.name)
+                .setView(scroll)
+                .setPositiveButton("Close", null)
+                .show();
+    }
+
+    private void saveCurrentRoute() {
+        TripState st = TripState.get();
+        if (currentRoute == null) {
+            toast("No road route yet \u2014 it can be saved "
+                    + "once the violet road line appears. "
+                    + "Offline, a cached route can be saved too.");
+            return;
+        }
+        Store.Place place = store.placeById(st.placeId);
+        String name = "Route to " + st.placeName;
+        Store.SavedRoute r = new Store.SavedRoute();
+        r.id = System.currentTimeMillis();
+        r.name = name;
+        r.placeId = st.placeId;
+        r.placeName = st.placeName;
+        r.destLat = currentRoute.destLat;
+        r.destLon = currentRoute.destLon;
+        r.distanceM = currentRoute.distanceM;
+        r.savedAt = System.currentTimeMillis();
+        r.encodedRoute = RouteLogic.encode(currentRoute);
+        store.addSavedRoute(r);
+        toast("Saved \u2014 find it under Places \u2192 "
+                + "Saved routes. Works offline.");
     }
 
     private void refreshPlaces() {
@@ -602,6 +1092,7 @@ public class MainActivity extends Activity {
     }
 
     private void startTrip(Store.Place p) {
+        haptic(pageHost);
         withLocation(() -> {
             ensurePermissions();
             TripService.start(this, p.id);
@@ -648,6 +1139,9 @@ public class MainActivity extends Activity {
                 }
             } catch (SecurityException e) {
                 toast("Location permission is needed for this.");
+            } catch (IllegalArgumentException e) {
+                toast("This phone has no GPS provider. Pin the "
+                        + "place on the map instead.");
             }
         });
     }
@@ -726,6 +1220,7 @@ public class MainActivity extends Activity {
         FrameLayout overlay = new FrameLayout(this);
         overlay.setBackgroundColor(cBg);
         MapView map = new MapView(this, dark);
+        map.setAccentColor(cAccent);
         map.setRadiusM(existing != null ? existing.radiusM
                 : store.defaultRadius());
         if (existing != null) map.centerOn(existing.lat, existing.lon, 16);
@@ -845,7 +1340,7 @@ public class MainActivity extends Activity {
             TextView chip = label(Geo.formatDistance(preset), 14, true,
                     cAccent);
             chip.setGravity(Gravity.CENTER);
-            chip.setBackground(rounded(dark ? 0xFF2C2C2E : 0xFFE9F2FF, 20));
+            chip.setBackground(rounded(cAccentSoft, 20));
             chip.setPadding(dp(14), dp(8), dp(14), dp(8));
             LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -870,7 +1365,11 @@ public class MainActivity extends Activity {
         });
         box.addView(slider);
         box.addView(label("Bigger radius wakes you earlier \u2014 good "
-                + "for fast rides. 500 m suits most jeepney and bus trips.",
+                + "for fast rides. " + TripLogic.rideModeName(
+                        store.rideMode()) + " mode suggests about "
+                + Geo.formatDistance(TripLogic
+                        .rideModeSuggestedRadiusM(store.rideMode()))
+                + ". Your saved radius is never changed for you.",
                 13, false, cInkSoft));
 
         new AlertDialog.Builder(this)
@@ -970,7 +1469,7 @@ public class MainActivity extends Activity {
         ProgressBar bar = new ProgressBar(this, null,
                 android.R.attr.progressBarStyleHorizontal);
         bar.setMax(100);
-        bar.setProgressTintList(ColorStateList.valueOf(0xFF7C3AED));
+        bar.setProgressTintList(ColorStateList.valueOf(cAccent));
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(12));
         blp.topMargin = dp(12);
@@ -1210,7 +1709,7 @@ public class MainActivity extends Activity {
         ProgressBar bar = new ProgressBar(this, null,
                 android.R.attr.progressBarStyleHorizontal);
         bar.setMax(100);
-        bar.setProgressTintList(ColorStateList.valueOf(0xFF7C3AED));
+        bar.setProgressTintList(ColorStateList.valueOf(cAccent));
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(12));
         blp.topMargin = dp(12);
@@ -1425,7 +1924,7 @@ public class MainActivity extends Activity {
         tripProgress.setMax(100);
         tripProgress.setProgress(0);
         tripProgress.setProgressTintList(
-                ColorStateList.valueOf(0xFF7C3AED));
+                ColorStateList.valueOf(cAccent));
         tripProgress.setProgressBackgroundTintList(ColorStateList
                 .valueOf(dark ? 0xFF2C2C2E : 0xFFE5E0F5));
         c.addView(tripProgress, new LinearLayout.LayoutParams(
@@ -1452,9 +1951,17 @@ public class MainActivity extends Activity {
             share.setOnClickListener(v -> shareTrip());
             TextView shareHint = label("Sends your location, distance "
                     + "and ETA right now \u2014 a one-time snapshot, "
-                    + "not live tracking.", 13, false, cInkSoft);
+                    + "not live tracking. It will not update as "
+                    + "you move; live sharing is not included "
+                    + "yet (it would need a server and account).",
+                    13, false, cInkSoft);
             shareHint.setPadding(dp(4), dp(8), dp(4), 0);
             page.addView(shareHint);
+            TextView saveRoute = softButton(page, "Save this route");
+            saveRoute.setOnClickListener(v -> {
+                haptic(v);
+                saveCurrentRoute();
+            });
             TextView cancel = softButton(page, "Cancel trip");
             cancel.setTextColor(cError);
             cancel.setOnClickListener(v -> new AlertDialog.Builder(this)
@@ -1477,7 +1984,7 @@ public class MainActivity extends Activity {
             TextView go = primaryButton(page, "Choose a place");
             go.setOnClickListener(v -> showTab(0));
         }
-        batteryCard(page);
+        readinessCard(page);
     }
 
     private TextView statColumn(LinearLayout row, String name) {
@@ -1503,10 +2010,17 @@ public class MainActivity extends Activity {
                     + "a few seconds.");
             return;
         }
+        if (System.currentTimeMillis() - st.lastFixAt > 60_000) {
+            toast("GPS fix is old \u2014 the snapshot would be "
+                    + "stale. Try again once GPS refreshes.");
+            return;
+        }
+        haptic(pageHost);
         String time = new SimpleDateFormat("h:mm a", Locale.US)
                 .format(new Date());
         String text = TripLogic.shareText(st.placeName, st.distanceM,
-                st.radiusM, st.speedMps, st.userLat, st.userLon, time);
+                st.radiusM, st.closingMps >= 0 ? st.closingMps
+                        : st.speedMps, st.userLat, st.userLon, time);
         Intent send = new Intent(Intent.ACTION_SEND);
         send.setType("text/plain");
         send.putExtra(Intent.EXTRA_SUBJECT,
@@ -1542,6 +2056,7 @@ public class MainActivity extends Activity {
     }
 
     private void seedMap(MapView map) {
+        map.setAccentColor(cAccent);
         map.setNavigation(store.navigationView());
         map.setTilt(store.tiltView());
         map.setRouteListener((road, distM, durS, cached, route) -> {
@@ -1618,7 +2133,7 @@ public class MainActivity extends Activity {
 
         tripRecenter = label("Recenter", 14, true, Color.WHITE);
         tripRecenter.setGravity(Gravity.CENTER);
-        tripRecenter.setBackground(rounded(0xE67C3AED, 20));
+        tripRecenter.setBackground(rounded(withAlpha(cAccent, 0xE6), 20));
         tripRecenter.setPadding(dp(14), dp(8), dp(14), dp(8));
         tripRecenter.setVisibility(View.GONE);
         FrameLayout.LayoutParams rlp = new FrameLayout.LayoutParams(
@@ -1815,7 +2330,7 @@ public class MainActivity extends Activity {
 
         fullRouteLabel = label("Finding a road route\u2026",
                 12, true, Color.WHITE);
-        fullRouteLabel.setBackground(rounded(0xCC7C3AED, 16));
+        fullRouteLabel.setBackground(rounded(withAlpha(cAccent, 0xCC), 16));
         fullRouteLabel.setPadding(dp(11), dp(6), dp(11), dp(6));
         fullRouteLabel.setMaxLines(1);
         fullRouteLabel.setEllipsize(TextUtils.TruncateAt.END);
@@ -1870,7 +2385,7 @@ public class MainActivity extends Activity {
     private TextView mapChip(String text) {
         TextView b = label(text, 15, true, Color.WHITE);
         b.setGravity(Gravity.CENTER);
-        b.setBackground(rounded(0xE67C3AED, 20));
+        b.setBackground(rounded(withAlpha(cAccent, 0xE6), 20));
         b.setPadding(dp(16), dp(9), dp(16), dp(9));
         return b;
     }
@@ -1880,7 +2395,7 @@ public class MainActivity extends Activity {
             fullFollowBtn.setText(fullFollow ? "Follow" : "Free");
             fullFollowBtn.setTextSize(10);
             fullFollowBtn.setTextColor(fullFollow
-                    ? 0xFF7C3AED : cInkSoft);
+                    ? cAccent : cInkSoft);
         }
     }
 
@@ -1909,7 +2424,7 @@ public class MainActivity extends Activity {
         boolean on = store.voiceGuidance();
         b.setText(on ? "Voice" : "Muted");
         b.setTextSize(10);
-        b.setTextColor(on ? 0xFF7C3AED : cInkSoft);
+        b.setTextColor(on ? cAccent : cInkSoft);
     }
 
     private void toggleVoice() {
@@ -1926,11 +2441,7 @@ public class MainActivity extends Activity {
     private void paintRouteLabels() {
         if (roadRoute && roadDistanceM > 0) {
             String road = Geo.formatDistance(roadDistanceM)
-                    + (roadDurationS > 0
-                            ? " \u00B7 " + Geo.formatEta(
-                                    Math.round(roadDurationS))
-                                    + " by road"
-                            : "");
+                    + " by road";
             if (tripMapHint != null) {
                 tripMapHint.setText("Tap the map to enlarge. The "
                         + "violet line follows the road to your stop; "
@@ -1938,10 +2449,10 @@ public class MainActivity extends Activity {
                         + "to the road. (" + road + ", "
                         + (routeCached ? "cached road route"
                                 : "route by OSRM")
-                        + "). Driving-route guide \u2014 jeep/bus "
-                        + "may take a slightly different road. Drag "
-                        + "or pinch to explore \u2014 Recenter "
-                        + "brings both of you back.");
+                        + "). " + TripLogic.rideModeNote(
+                                store.rideMode())
+                        + " Drag or pinch to explore \u2014 "
+                        + "Recenter brings both of you back.");
             }
             showRouteLabel((routeCached
                     ? "Cached road route \u00B7 "
@@ -1974,7 +2485,11 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** ETA stat: road time from OSRM when we have a road route. */
+    /**
+     * ETA stat: from the smoothed closing speed toward the
+     * stop. Honest by design \u2014 no traffic data, no OSRM
+     * driving-time dressed up as your jeep/bus ETA.
+     */
     private void refreshTripEta() {
         TripState st = TripState.get();
         if (tripEtaVal == null || currentTab != 1 || !st.active) return;
@@ -1982,11 +2497,12 @@ public class MainActivity extends Activity {
             tripEtaVal.setText("--");
         } else if (st.distanceM <= st.radiusM) {
             tripEtaVal.setText("at your stop");
-        } else if (roadRoute && roadDurationS > 0) {
-            tripEtaVal.setText(Geo.formatEta(Math.round(roadDurationS)));
         } else {
-            tripEtaVal.setText(TripLogic.formatEtaOrDash(st.distanceM,
-                    st.radiusM, st.speedMps));
+            double closing = st.closingMps >= 0
+                    ? st.closingMps : st.speedMps;
+            tripEtaVal.setText(TripLogic.etaRangeLabel(
+                    st.distanceM, st.radiusM, closing,
+                    store.rideMode()));
         }
     }
 
@@ -2000,7 +2516,7 @@ public class MainActivity extends Activity {
     private LinearLayout buildNavBanner() {
         LinearLayout banner = new LinearLayout(this);
         banner.setOrientation(LinearLayout.VERTICAL);
-        banner.setBackground(rounded(0xFF7C3AED, 20));
+        banner.setBackground(rounded(cAccent, 20));
         banner.setPadding(dp(16), dp(12), dp(16), dp(12));
         banner.setVisibility(View.GONE);
         banner.setOnClickListener(v -> showStepsList());
@@ -2101,7 +2617,7 @@ public class MainActivity extends Activity {
         LinearLayout center = new LinearLayout(this);
         center.setOrientation(LinearLayout.VERTICAL);
         center.setGravity(Gravity.CENTER);
-        TextView eta = label("--", 26, true, 0xFF7C3AED);
+        TextView eta = label("--", 26, true, cAccent);
         eta.setGravity(Gravity.CENTER);
         TextView sub = label("", 13, false, cInkSoft);
         sub.setGravity(Gravity.CENTER);
@@ -2144,14 +2660,18 @@ public class MainActivity extends Activity {
                 .show();
     }
 
-    /** ETA seconds: road time when routed, else speed-based. */
+    /**
+     * ETA seconds from the smoothed closing speed only.
+     * OSRM driving duration is deliberately not shown as the
+     * ETA: it knows nothing about jeep/bus stops or traffic,
+     * and presenting it would be fake precision.
+     */
     private double etaSecondsNow() {
         TripState st = TripState.get();
-        if (roadRoute && roadDurationS > 0) return roadDurationS;
         if (st.active && st.distanceM >= 0) {
-            long e = Geo.etaSeconds(st.distanceM, st.radiusM,
-                    st.speedMps);
-            return e;
+            double closing = st.closingMps >= 0
+                    ? st.closingMps : st.speedMps;
+            return Geo.etaSeconds(st.distanceM, st.radiusM, closing);
         }
         return -1;
     }
@@ -2176,7 +2696,8 @@ public class MainActivity extends Activity {
                     System.currentTimeMillis()
                             + Math.round(etaS * 1000)));
             if (sub.length() > 0) sub.append(" \u00B7 ");
-            sub.append(arrival);
+            sub.append("about ").append(arrival)
+                    .append(" at current speed");
         }
         if (st.active && sub.length() == 0) {
             sub.append("Waiting for GPS\u2026");
@@ -2348,14 +2869,14 @@ public class MainActivity extends Activity {
             ArrowView arrow = new ArrowView(this);
             boolean next = navState != null && i == navState.stepIndex;
             arrow.setArrow(NavLogic.arrowFor(step),
-                    next ? 0xFF7C3AED : cInkSoft);
+                    next ? cAccent : cInkSoft);
             row.addView(arrow, new LinearLayout.LayoutParams(
                     dp(36), dp(36)));
             LinearLayout texts = new LinearLayout(this);
             texts.setOrientation(LinearLayout.VERTICAL);
             texts.setPadding(dp(10), 0, 0, 0);
             texts.addView(label(NavLogic.instruction(step), 15, next,
-                    next ? 0xFF7C3AED : cInk));
+                    next ? cAccent : cInk));
             String detail = "arrive".equals(step.type)
                     ? "Your stop"
                     : "then " + Geo.formatDistance(step.distanceM);
@@ -2470,8 +2991,13 @@ public class MainActivity extends Activity {
         double frac = TripLogic.progressFraction(st.startDistanceM,
                 st.distanceM, st.radiusM);
         if (tripProgress != null) {
-            tripProgress.setProgress(frac < 0 ? 0
-                    : (int) Math.round(frac * 100));
+            int prog = frac < 0 ? 0
+                    : (int) Math.round(frac * 100);
+            if (animationsEnabled()) {
+                tripProgress.setProgress(prog, true);
+            } else {
+                tripProgress.setProgress(prog);
+            }
         }
         if (tripProgressLabel != null) {
             tripProgressLabel.setText(frac < 0
@@ -2608,7 +3134,7 @@ public class MainActivity extends Activity {
             LinearLayout pipBanner = new LinearLayout(this);
             pipBanner.setOrientation(LinearLayout.HORIZONTAL);
             pipBanner.setGravity(Gravity.CENTER_VERTICAL);
-            pipBanner.setBackground(rounded(0xF27C3AED, 14));
+            pipBanner.setBackground(rounded(withAlpha(cAccent, 0xF2), 14));
             pipBanner.setPadding(dp(9), dp(6), dp(10), dp(6));
             pipArrow = new ArrowView(this);
             pipBanner.addView(pipArrow, new LinearLayout.LayoutParams(
@@ -2638,7 +3164,7 @@ public class MainActivity extends Activity {
             pipBar.setGravity(Gravity.CENTER_VERTICAL);
             pipBar.setBackgroundColor(dark ? 0xF21C1C1E : 0xF2FFFFFF);
             pipBar.setPadding(dp(10), dp(5), dp(10), dp(6));
-            pipBottomEta = label("--", 17, true, 0xFF7C3AED);
+            pipBottomEta = label("--", 17, true, cAccent);
             pipBar.addView(pipBottomEta);
             pipBottomSub = label("", 12, false, cInkSoft);
             pipBottomSub.setPadding(dp(8), 0, 0, 0);
@@ -2824,6 +3350,75 @@ public class MainActivity extends Activity {
                 .show());
     }
 
+
+    private void openSoundSettings() {
+        try {
+            startActivity(new Intent(Settings.ACTION_SOUND_SETTINGS));
+        } catch (Exception e) {
+            try {
+                startActivity(new Intent(Settings.ACTION_SETTINGS));
+            } catch (Exception ignored) {
+                toast("Open phone Settings \u2192 Sound & vibration.");
+            }
+        }
+    }
+
+    /** Plain-words vibration diagnostics for the Settings screen. */
+    private String vibrationDiagnostics() {
+        StringBuilder sb = new StringBuilder("Vibration check:\n");
+        sb.append("\u2022 Motor: ").append(AlertVibration.hasVibrator(this)
+                ? "present" : "NOT reported by this phone").append("\n");
+        sb.append("\u2022 Strength control: ")
+                .append(AlertVibration.hasAmplitudeControl(this)
+                        ? "yes (Wake uses full strength)"
+                        : "no (phone uses its own strength)")
+                .append("\n");
+        try {
+            AudioManager am = (AudioManager)
+                    getSystemService(Context.AUDIO_SERVICE);
+            String ringer = am == null ? "unknown"
+                    : am.getRingerMode() == AudioManager.RINGER_MODE_NORMAL
+                    ? "normal (ring)"
+                    : am.getRingerMode() == AudioManager.RINGER_MODE_VIBRATE
+                    ? "vibrate only" : "silent";
+            sb.append("\u2022 Ringer mode: ").append(ringer).append("\n");
+        } catch (Exception ignored) {}
+        try {
+            NotificationManager nm = (NotificationManager)
+                    getSystemService(Context.NOTIFICATION_SERVICE);
+            int f = nm == null ? NotificationManager.INTERRUPTION_FILTER_UNKNOWN
+                    : nm.getCurrentInterruptionFilter();
+            String dnd = f == NotificationManager.INTERRUPTION_FILTER_ALL
+                    ? "off"
+                    : f == NotificationManager.INTERRUPTION_FILTER_NONE
+                    ? "ON \u2014 total silence"
+                    : f == NotificationManager.INTERRUPTION_FILTER_PRIORITY
+                    ? "ON \u2014 priority only"
+                    : f == NotificationManager.INTERRUPTION_FILTER_ALARMS
+                    ? "ON \u2014 alarms only"
+                    : "unknown";
+            sb.append("\u2022 Do Not Disturb: ").append(dnd).append("\n");
+        } catch (Exception ignored) {}
+        try {
+            PowerManager pm = (PowerManager)
+                    getSystemService(Context.POWER_SERVICE);
+            sb.append("\u2022 Battery Saver: ")
+                    .append(pm != null && pm.isPowerSaveMode()
+                            ? "ON \u2014 can silence vibration"
+                            : "off")
+                    .append("\n");
+        } catch (Exception ignored) {}
+        try {
+            int ring = Settings.System.getInt(getContentResolver(),
+                    Settings.System.VIBRATE_WHEN_RINGING, -1);
+            sb.append("\u2022 Ring vibration setting: ")
+                    .append(ring == 1 ? "ON" : ring == 0
+                            ? "OFF \u2014 turn it on in Sound & vibration"
+                            : "not reported");
+        } catch (Exception ignored) {}
+        return sb.toString();
+    }
+
     // ------------------------------------------------------------ settings
 
     private void buildSettings(LinearLayout page) {
@@ -2864,15 +3459,48 @@ public class MainActivity extends Activity {
         alertCard.addView(seg);
         TextView testVibration = softButton(alertCard, "Test vibration");
         testVibration.setOnClickListener(v -> {
-            if (AlertVibration.test(this)) {
-                toast("Vibrating now \u2014 this is the wake-up "
-                        + "vibration. If you feel nothing, check your "
-                        + "phone's vibration intensity in system "
-                        + "Settings.");
-            } else {
-                toast("This phone reports no vibration motor.");
-            }
+            boolean started = AlertVibration.test(this);
+            new AlertDialog.Builder(this)
+                    .setTitle(started ? "Vibrating now"
+                            : "No vibration motor")
+                    .setMessage(started
+                            ? "This is the strongest wake-up vibration "
+                            + "Wake can ask for \u2014 about 5 seconds, "
+                            + "tried three ways (alarm, ringtone, plain).\n\n"
+                            + "If you feel nothing at all, the phone "
+                            + "itself is blocking vibration. Check:\n"
+                            + "1. Phone Settings \u2192 Sound & vibration "
+                            + "\u2192 Vibration intensity \u2014 turn Ring "
+                            + "and Alarm vibration up (not off).\n"
+                            + "2. Ring vibration / Vibrate for calls "
+                            + "switched ON.\n"
+                            + "3. Battery Saver off \u2014 it can silence "
+                            + "vibration.\n"
+                            + "4. Do Not Disturb off, or allow alarms "
+                            + "through it."
+                            : "This phone reports no vibration motor, "
+                            + "so Wake can only wake you with sound.")
+                    .setPositiveButton("Open Sound & vibration settings",
+                            (d, w) -> openSoundSettings())
+                    .setNegativeButton("OK", null)
+                    .show();
         });
+        TextView vibDiag = label(vibrationDiagnostics(), 13, false,
+                cInkSoft);
+        vibDiag.setPadding(0, dp(10), 0, 0);
+        alertCard.addView(vibDiag);
+        TextView vibGuide = label(
+                "Vibration not felt? Open phone Settings \u2192 "
+                + "Sound & vibration \u2192 Vibration intensity and "
+                + "make sure Ring and Alarm vibration are turned up, "
+                + "with Ring vibration ON. Wake works offline; this "
+                + "is a phone setting, not an internet thing.",
+                13, false, cInkSoft);
+        vibGuide.setPadding(0, dp(8), 0, 0);
+        alertCard.addView(vibGuide);
+        TextView openSound = softButton(alertCard,
+                "Open Sound & vibration settings");
+        openSound.setOnClickListener(v -> openSoundSettings());
 
         // Tone + volume (used when sound is on)
         LinearLayout toneCard = card(page);
@@ -2999,6 +3627,43 @@ public class MainActivity extends Activity {
             @Override public void onStopTrackingTouch(SeekBar s) {}
         });
         tripCard.addView(dr);
+
+        // Ride mode: General / Jeepney / Bus (honest approximation)
+        LinearLayout rideCard = card(page);
+        rideCard.addView(label("Ride mode", 17, true, cInk));
+        TextView rideNote = label("", 14, false, cInkSoft);
+        rideNote.setPadding(0, dp(3), 0, dp(10));
+        rideCard.addView(rideNote);
+        LinearLayout rideSeg = new LinearLayout(this);
+        rideSeg.setOrientation(LinearLayout.HORIZONTAL);
+        rideSeg.setBackground(rounded(dark ? 0xFF2C2C2E : 0xFFEFEFF0, 12));
+        rideSeg.setPadding(dp(3), dp(3), dp(3), dp(3));
+        String[] rideNames = {"General", "Jeepney", "Bus"};
+        TextView[] rideBtns = new TextView[3];
+        Runnable paintRide = () -> {
+            paintSegment(rideBtns, store.rideMode());
+            rideNote.setText(TripLogic.rideModeNote(store.rideMode())
+                    + " Suggested wake radius about "
+                    + Geo.formatDistance(TripLogic
+                            .rideModeSuggestedRadiusM(store.rideMode()))
+                    + " \u2014 your saved places keep their own.");
+        };
+        for (int i = 0; i < 3; i++) {
+            final int idx = i;
+            TextView b = label(rideNames[i], 15, true, cInk);
+            b.setGravity(Gravity.CENTER);
+            b.setPadding(dp(8), dp(9), dp(8), dp(9));
+            b.setOnClickListener(v -> {
+                haptic(v);
+                store.setRideMode(idx);
+                paintRide.run();
+            });
+            rideBtns[i] = b;
+            rideSeg.addView(b, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        }
+        rideCard.addView(rideSeg);
+        paintRide.run();
 
         // Auto-start: opt-in watch + Quick Settings tile
         LinearLayout autoCard = card(page);
@@ -3203,20 +3868,103 @@ public class MainActivity extends Activity {
         paintSegment(themeBtns, store.themeMode());
         themeCard.addView(themeSeg, tsLp);
 
-        batteryCard(page);
+        TextView accentTitle = label("Accent color", 15, true, cInk);
+        accentTitle.setPadding(0, dp(16), 0, dp(8));
+        themeCard.addView(accentTitle);
+        LinearLayout accentRow = new LinearLayout(this);
+        accentRow.setOrientation(LinearLayout.HORIZONTAL);
+        String[] accentNames = {"Violet", "Blue", "Teal",
+                "Orange", "Pink"};
+        int[] accentColors = {0xFF7C3AED, 0xFF007AFF, 0xFF0E9594,
+                0xFFF97316, 0xFFEC4899};
+        for (int i = 0; i < accentNames.length; i++) {
+            final int idx = i;
+            TextView sw = label(store.accentTheme() == i
+                    ? "\u2713" : "", 16, true, Color.WHITE);
+            sw.setGravity(Gravity.CENTER);
+            sw.setContentDescription(accentNames[i]);
+            android.graphics.drawable.GradientDrawable g =
+                    new android.graphics.drawable.GradientDrawable();
+            g.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+            g.setColor(accentColors[i]);
+            sw.setBackground(g);
+            LinearLayout.LayoutParams slp =
+                    new LinearLayout.LayoutParams(dp(44), dp(44));
+            if (i > 0) slp.leftMargin = dp(12);
+            accentRow.addView(sw, slp);
+            sw.setOnClickListener(v -> {
+                haptic(v);
+                store.setAccentTheme(idx);
+                toast(accentNames[idx] + " accent.");
+                recreate();
+            });
+        }
+        themeCard.addView(accentRow);
+
+        LinearLayout hapRow = new LinearLayout(this);
+        hapRow.setOrientation(LinearLayout.HORIZONTAL);
+        hapRow.setGravity(Gravity.CENTER_VERTICAL);
+        hapRow.setPadding(0, dp(16), 0, 0);
+        LinearLayout hapTexts = new LinearLayout(this);
+        hapTexts.setOrientation(LinearLayout.VERTICAL);
+        hapTexts.addView(label("Haptic taps", 15, true, cInk));
+        hapTexts.addView(label("A gentle buzz when you tap "
+                + "tabs and buttons.", 13, false, cInkSoft));
+        hapRow.addView(hapTexts, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Switch hapSwitch = new Switch(this);
+        hapSwitch.setChecked(store.haptics());
+        hapSwitch.setOnCheckedChangeListener((b, checked) -> {
+            store.setHaptics(checked);
+            if (checked) haptic(b);
+        });
+        hapRow.addView(hapSwitch);
+        themeCard.addView(hapRow);
+
+        LinearLayout animRow = new LinearLayout(this);
+        animRow.setOrientation(LinearLayout.HORIZONTAL);
+        animRow.setGravity(Gravity.CENTER_VERTICAL);
+        animRow.setPadding(0, dp(12), 0, 0);
+        LinearLayout animTexts = new LinearLayout(this);
+        animTexts.setOrientation(LinearLayout.VERTICAL);
+        animTexts.addView(label("Animations", 15, true, cInk));
+        animTexts.addView(label("Smooth page and progress "
+                + "motion. Your phone's animator setting is "
+                + "always respected.", 13, false, cInkSoft));
+        animRow.addView(animTexts, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Switch animSwitch = new Switch(this);
+        animSwitch.setChecked(store.animations());
+        animSwitch.setOnCheckedChangeListener((b, checked) ->
+                store.setAnimations(checked));
+        animRow.addView(animSwitch);
+        themeCard.addView(animRow);
+
+        readinessCard(page);
 
         // About
         LinearLayout about = card(page);
         about.addView(label("About", 17, true, cInk));
         TextView aboutText = label(
-                "Wake by CJVFX v0.10\nWake up at your stop.\n\n"
+                "Wake by CJVFX v" + appVersionName()
+                + "\nWake up at your stop.\n\n"
                 + "Made by Carl Justine Dagohoy / CJVFX\n\n"
+                + "Works offline \u2014 online just makes it "
+                + "better. Online: fresher maps, weather, "
+                + "updates.\n\n"
+                + "Privacy: your places, trips, saved routes "
+                + "and crash reports stay on your phone \u2014 "
+                + "no account, no tracking. Only when you use "
+                + "them, place search sends your search text to "
+                + "OpenStreetMap, road routes send the start "
+                + "and stop coordinates to OSRM, weather sends "
+                + "your stop's coordinates to Open-Meteo, and "
+                + "map tiles are fetched from OpenStreetMap. "
+                + "Nothing is fetched in the background for "
+                + "weather, and sharing a trip snapshot only "
+                + "sends what you choose in the share sheet.\n\n"
                 + "Map data \u00A9 OpenStreetMap contributors; "
-                + "road routes by OSRM when online, cached for "
-                + "offline reuse. Offline maps download tiles "
-                + "only when you ask. "
-                + "Your places and trips stay on your phone \u2014 "
-                + "no account, no tracking.",
+                + "weather by Open-Meteo.",
                 14, false, cInkSoft);
         aboutText.setPadding(0, dp(6), 0, 0);
         about.addView(aboutText);
@@ -3224,12 +3972,25 @@ public class MainActivity extends Activity {
         guide.setOnClickListener(v -> showOnboardingAgain());
         TextView checkUpdates = softButton(about, "Check for updates");
         checkUpdates.setOnClickListener(v -> checkForUpdates());
+        TextView whatsNew = softButton(about, "What's new");
+        whatsNew.setOnClickListener(v -> {
+            haptic(v);
+            showWhatsNew();
+        });
+        TextView crashBtn = softButton(about,
+                store.lastCrashReport().isEmpty()
+                        ? "Copy crash report (none saved)"
+                        : "Copy crash report");
+        crashBtn.setOnClickListener(v -> {
+            haptic(v);
+            copyCrashReport();
+        });
     }
 
     private TextView smallButton(LinearLayout row, String text) {
         TextView b = label(text, 15, true, cAccent);
         b.setGravity(Gravity.CENTER);
-        b.setBackground(rounded(dark ? 0xFF2C2C2E : 0xFFE9F2FF, 14));
+        b.setBackground(rounded(cAccentSoft, 14));
         b.setPadding(dp(12), dp(10), dp(12), dp(10));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
@@ -3392,7 +4153,7 @@ public class MainActivity extends Activity {
         for (int i = 0; i < btns.length; i++) {
             boolean sel = i == selected;
             btns[i].setBackground(rounded(sel ? cAccent
-                    : (dark ? 0xFF2C2C2E : 0xFFE9F2FF), 20));
+                    : (cAccentSoft), 20));
             btns[i].setTextColor(sel ? Color.WHITE : cAccent);
         }
     }

@@ -20,6 +20,9 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.SystemClock;
+import android.content.ComponentName;
+import android.service.quicksettings.TileService;
 
 /**
  * Watches the trip in the background: adaptive GPS polling,
@@ -54,6 +57,9 @@ public class TripService extends Service implements LocationListener {
     private TripLogic.MissedStopDetector missedDetector;
     private long currentPlaceId = -1;
     private boolean missedRecorded;
+    private boolean foregroundStarted;
+    private final TripLogic.SpeedEta speedEta = new TripLogic.SpeedEta();
+    private double prevLat = Double.NaN, prevLon = Double.NaN;
 
     public static void start(Context ctx, long placeId) {
         Intent i = new Intent(ctx, TripService.class);
@@ -65,7 +71,12 @@ public class TripService extends Service implements LocationListener {
     public static void send(Context ctx, String action) {
         Intent i = new Intent(ctx, TripService.class);
         i.setAction(action);
-        ctx.startService(i);
+        // Foreground-service start: snooze/awake/stop can arrive
+        // while the app is backgrounded or the process was
+        // restarted, where a plain startService is blocked.
+        // onStartCommand promotes to foreground before acting,
+        // so this never trips the FGS start deadline.
+        ctx.startForegroundService(i);
     }
 
     @Override
@@ -89,9 +100,44 @@ public class TripService extends Service implements LocationListener {
         nm.createNotificationChannel(alert);
     }
 
+    /** Promote to foreground exactly once, before any stopSelf,
+     *  so a stop/snooze/awake start can never crash with
+     *  ForegroundServiceDidNotStartInTimeException. */
+    private void ensureForeground(String text) {
+        if (foregroundStarted) return;
+        foregroundStarted = true;
+        Notification notif = tripNotification(text);
+        if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(NOTIF_TRIP, notif,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION);
+        } else {
+            startForeground(NOTIF_TRIP, notif);
+        }
+    }
+
+    private Store.Place restorePlace() {
+        if (place != null) return place;
+        long id = store.activeTripPlaceId();
+        if (id >= 0) place = store.placeById(id);
+        if (place != null && missedDetector == null) {
+            missedDetector =
+                    new TripLogic.MissedStopDetector(place.radiusM);
+        }
+        return place;
+    }
+
+    private void refreshTile() {
+        try {
+            TileService.requestListeningState(this,
+                    new ComponentName(this, WakeTileService.class));
+        } catch (Exception ignored) {}
+    }
+
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent != null ? intent.getAction() : null;
+        ensureForeground(place != null
+                ? "Trip to " + place.name : "Wake trip");
         if (ACTION_STOP.equals(action)) {
             finishTrip(false);
             return START_NOT_STICKY;
@@ -125,6 +171,8 @@ public class TripService extends Service implements LocationListener {
             missedDetector = new TripLogic.MissedStopDetector(place.radiusM);
             missedRecorded = false;
             TripState.get().missed = false;
+            speedEta.reset();
+            prevLat = prevLon = Double.NaN;
         }
         currentPlaceId = place.id;
 
@@ -139,13 +187,8 @@ public class TripService extends Service implements LocationListener {
         st.startDistanceM = store.tripStartDistance();
         st.notifyChanged();
 
-        Notification notif = tripNotification("Waiting for GPS\u2026");
-        if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(NOTIF_TRIP, notif,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION);
-        } else {
-            startForeground(NOTIF_TRIP, notif);
-        }
+        updateNotification("Waiting for GPS\u2026");
+        refreshTile();
         requestUpdates(3000, 0);
         return START_STICKY;
     }
@@ -154,18 +197,30 @@ public class TripService extends Service implements LocationListener {
         if (intervalMs == currentInterval && minDistM == currentMinDist) return;
         currentInterval = intervalMs;
         currentMinDist = minDistM;
-        try {
-            lm.removeUpdates(this);
-            lm.requestLocationUpdates(LocationManager.GPS_PROVIDER,
-                    intervalMs, minDistM, this, Looper.getMainLooper());
-            lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER,
-                    intervalMs, minDistM, this, Looper.getMainLooper());
-        } catch (SecurityException ignored) {}
+        try { lm.removeUpdates(this); } catch (Exception ignored) {}
+        // A missing provider (no GPS hardware, no network
+        // provider) throws IllegalArgumentException, not
+        // SecurityException; ask each provider separately so
+        // one missing provider never kills the other.
+        for (String provider : new String[]{
+                LocationManager.GPS_PROVIDER,
+                LocationManager.NETWORK_PROVIDER}) {
+            try {
+                if (lm.getProvider(provider) == null) continue;
+                lm.requestLocationUpdates(provider,
+                        intervalMs, minDistM, this,
+                        Looper.getMainLooper());
+            } catch (SecurityException
+                    | IllegalArgumentException ignored) {}
+        }
     }
 
     @Override
     public void onLocationChanged(Location loc) {
-        if (place == null) return;
+        if (restorePlace() == null) return;
+        long ageMs = Math.max(0, (SystemClock.elapsedRealtimeNanos()
+                - loc.getElapsedRealtimeNanos()) / 1_000_000L);
+        boolean fresh = ageMs <= TripLogic.MAX_FIX_AGE_MS;
         TripState st = TripState.get();
         double dist = Geo.distanceMeters(loc.getLatitude(),
                 loc.getLongitude(), place.lat, place.lon);
@@ -191,23 +246,40 @@ public class TripService extends Service implements LocationListener {
         }
         st.notifyChanged();
 
+        if (fresh) {
+            st.closingMps = speedEta.onFix(dist, st.speedMps,
+                    System.currentTimeMillis());
+        }
         int fixedSec = store.gpsIntervalSec();
         long interval = Geo.effectivePollMs(fixedSec, dist,
-                place.radiusM, st.speedMps);
+                place.radiusM, st.speedMps,
+                TripLogic.rideModeMaxMps(store.rideMode()));
         requestUpdates(interval, fixedSec > 0 ? 0
-                : Geo.minDistanceM(dist, place.radiusM));
+                : Geo.minDistanceM(dist, place.radiusM, st.speedMps));
 
-        String eta = Geo.formatEta(
-                Geo.etaSeconds(dist, place.radiusM, st.speedMps));
+        String eta = TripLogic.etaRangeLabel(dist, place.radiusM,
+                st.closingMps, store.rideMode());
+        if ("--".equals(eta)) eta = "";
         String text = Geo.formatDistance(dist) + " to " + place.name
                 + (eta.isEmpty() ? "" : " \u00B7 " + eta);
         if (st.accuracyM > 100) text += " \u00B7 GPS weak";
+        if (!fresh) text += " \u00B7 waiting for fresh GPS";
         updateNotification(text);
 
         // Missed-stop rescue outranks snooze and the normal alarm:
         // you came near the stop and are now clearly moving away.
-        if (missedDetector != null
-                && missedDetector.onFix(dist, st.accuracyM)) {
+        double segmentClosest = (!Double.isNaN(prevLat) && fresh)
+                ? TripLogic.segmentClosestM(prevLat, prevLon,
+                        loc.getLatitude(), loc.getLongitude(),
+                        place.lat, place.lon)
+                : dist;
+        if (fresh) {
+            prevLat = loc.getLatitude();
+            prevLon = loc.getLongitude();
+        }
+        if (fresh && missedDetector != null
+                && missedDetector.onFix(dist, st.accuracyM,
+                        segmentClosest)) {
             st.snoozing = false;
             startMissedAlarm(dist);
             return;
@@ -220,12 +292,21 @@ public class TripService extends Service implements LocationListener {
             return;
         }
         if (store.earlyWarning() && !st.earlyWarned
-                && dist <= place.radiusM * 2 && dist > place.radiusM) {
+                && TripLogic.earlyTrusted(dist, place.radiusM,
+                        st.accuracyM, ageMs)) {
             st.earlyWarned = true;
             earlyWarning(dist);
         }
-        if (dist <= place.radiusM && !alarming) {
+        if (!alarming && TripLogic.alarmTrusted(dist, place.radiusM,
+                st.accuracyM, ageMs)) {
             startAlarm(dist, false);
+        } else if (dist <= place.radiusM && !alarming) {
+            // Inside the radius on paper, but the fix is stale
+            // or too coarse to trust: keep checking fast and
+            // say so, instead of a false wake-up.
+            requestUpdates(1500, 0);
+            updateNotification("Near " + place.name
+                    + " \u2014 GPS weak, confirming\u2026");
         }
     }
 
@@ -263,6 +344,11 @@ public class TripService extends Service implements LocationListener {
     }
 
     private void startAlarm(double dist, boolean missed) {
+        if (restorePlace() == null) {
+            stopForeground(true);
+            stopSelf();
+            return;
+        }
         alarming = true;
         TripState st = TripState.get();
         st.notifyChanged();
@@ -381,6 +467,15 @@ public class TripService extends Service implements LocationListener {
     }
 
     private void snooze() {
+        if (restorePlace() == null) {
+            // Snooze arrived after a restart with no trip left:
+            // end cleanly instead of crashing on place.name.
+            stopAlarm();
+            TripState.get().reset();
+            stopForeground(true);
+            stopSelf();
+            return;
+        }
         stopAlarm();
         TripState st = TripState.get();
         st.snoozing = true;
@@ -388,7 +483,8 @@ public class TripService extends Service implements LocationListener {
         st.notifyChanged();
         updateNotification("Snoozed 2 minutes \u00B7 " + place.name);
         handler.postDelayed(() -> {
-            if (st.active && st.snoozing && !alarming) {
+            if (place != null && st.active && st.snoozing
+                    && !alarming) {
                 st.snoozing = false;
                 startAlarm(Math.max(0, st.distanceM), st.missed);
             }
@@ -413,10 +509,12 @@ public class TripService extends Service implements LocationListener {
         }
         missedRecorded = false;
         currentPlaceId = -1;
+        if (handler != null) handler.removeCallbacksAndMessages(null);
         store.clearActiveTrip();
         try { lm.removeUpdates(this); } catch (Exception ignored) {}
         st.reset();
-        stopForeground(true);
+        refreshTile();
+        try { stopForeground(true); } catch (Exception ignored) {}
         stopSelf();
     }
 

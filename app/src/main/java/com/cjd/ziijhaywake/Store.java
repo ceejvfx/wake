@@ -248,6 +248,151 @@ public final class Store {
         prefs.edit().putBoolean("onboarded", true).apply();
     }
 
+    // --- appearance / feel ---
+
+    /** Accent theme: 0 Violet, 1 Blue, 2 Teal, 3 Orange, 4 Pink. */
+    public int accentTheme() { return prefs.getInt("accent", 0); }
+    public void setAccentTheme(int a) {
+        prefs.edit().putInt("accent", Math.max(0, Math.min(4, a))).apply();
+    }
+
+    /** Gentle haptic taps on buttons/tabs; default on. */
+    public boolean haptics() { return prefs.getBoolean("haptics", true); }
+    public void setHaptics(boolean b) {
+        prefs.edit().putBoolean("haptics", b).apply();
+    }
+
+    /** Page/button animations; default on, system setting wins. */
+    public boolean animations() {
+        return prefs.getBoolean("animations", true);
+    }
+    public void setAnimations(boolean b) {
+        prefs.edit().putBoolean("animations", b).apply();
+    }
+
+    /** Ride mode: 0 General, 1 Jeepney, 2 Bus (TripLogic). */
+    public int rideMode() { return prefs.getInt("rideMode", 0); }
+    public void setRideMode(int m) {
+        prefs.edit().putInt("rideMode", Math.max(0, Math.min(2, m))).apply();
+    }
+
+    // --- what's new / crash report ---
+
+    public long lastSeenVersionCode() {
+        return prefs.getLong("lastSeenVersion", 0);
+    }
+    public void setLastSeenVersionCode(long c) {
+        prefs.edit().putLong("lastSeenVersion", c).apply();
+    }
+
+    public void saveCrashReport(String report) {
+        prefs.edit().putString("lastCrash", report)
+                .putBoolean("crashUnseen", true).apply();
+    }
+    public String lastCrashReport() {
+        return prefs.getString("lastCrash", "");
+    }
+    public boolean crashUnseen() {
+        return prefs.getBoolean("crashUnseen", false);
+    }
+    public void markCrashSeen() {
+        prefs.edit().putBoolean("crashUnseen", false).apply();
+    }
+
+    // --- weather cache (online-only, cache-first display) ---
+
+    public void saveWeather(WeatherLogic.Weather w) {
+        prefs.edit()
+                .putFloat("wxTemp", (float) w.tempC)
+                .putFloat("wxWind", (float) w.windKmh)
+                .putInt("wxCode", w.code)
+                .putLong("wxAt", w.fetchedAtMs)
+                .putString("wxPlace", w.placeName)
+                .apply();
+    }
+    public WeatherLogic.Weather cachedWeather() {
+        long at = prefs.getLong("wxAt", 0);
+        if (at <= 0) return null;
+        WeatherLogic.Weather w = new WeatherLogic.Weather();
+        w.tempC = prefs.getFloat("wxTemp", Float.NaN);
+        w.windKmh = prefs.getFloat("wxWind", Float.NaN);
+        w.code = prefs.getInt("wxCode", -1);
+        w.fetchedAtMs = at;
+        w.placeName = prefs.getString("wxPlace", "");
+        return w;
+    }
+
+    // --- saved routes ---
+
+    /** A road route the user saved, geometry included so it
+     *  works fully offline. */
+    public static final class SavedRoute {
+        public long id;
+        public String name = "";
+        public long placeId = -1;
+        public String placeName = "";
+        public double destLat, destLon;
+        public double distanceM;
+        public long savedAt;
+        public String encodedRoute = "";
+    }
+
+    public List<SavedRoute> savedRoutes() {
+        List<SavedRoute> out = new ArrayList<>();
+        try {
+            JSONArray arr = new JSONArray(
+                    prefs.getString("savedRoutes", "[]"));
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.getJSONObject(i);
+                SavedRoute r = new SavedRoute();
+                r.id = o.optLong("id");
+                r.name = o.optString("name");
+                r.placeId = o.optLong("placeId", -1);
+                r.placeName = o.optString("placeName");
+                r.destLat = o.optDouble("destLat");
+                r.destLon = o.optDouble("destLon");
+                r.distanceM = o.optDouble("distanceM", -1);
+                r.savedAt = o.optLong("savedAt");
+                r.encodedRoute = o.optString("route");
+                out.add(r);
+            }
+        } catch (Exception ignored) {}
+        return out;
+    }
+
+    public void addSavedRoute(SavedRoute r) {
+        List<SavedRoute> list = savedRoutes();
+        list.removeIf(x -> x.placeId == r.placeId
+                && x.name.equals(r.name));
+        list.add(0, r);
+        while (list.size() > 20) list.remove(list.size() - 1);
+        writeSavedRoutes(list);
+    }
+
+    public void deleteSavedRoute(long id) {
+        List<SavedRoute> list = savedRoutes();
+        list.removeIf(x -> x.id == id);
+        writeSavedRoutes(list);
+    }
+
+    private void writeSavedRoutes(List<SavedRoute> list) {
+        JSONArray arr = new JSONArray();
+        try {
+            for (SavedRoute r : list) {
+                JSONObject o = new JSONObject();
+                o.put("id", r.id); o.put("name", r.name);
+                o.put("placeId", r.placeId);
+                o.put("placeName", r.placeName);
+                o.put("destLat", r.destLat); o.put("destLon", r.destLon);
+                o.put("distanceM", r.distanceM);
+                o.put("savedAt", r.savedAt);
+                o.put("route", r.encodedRoute);
+                arr.put(o);
+            }
+        } catch (Exception ignored) {}
+        prefs.edit().putString("savedRoutes", arr.toString()).apply();
+    }
+
     // --- active trip (survives process death / reboot) ---
 
     public void saveActiveTrip(long placeId, long startedAt) {

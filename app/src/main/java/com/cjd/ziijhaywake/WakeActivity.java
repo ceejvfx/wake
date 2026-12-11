@@ -7,6 +7,7 @@ import android.graphics.Typeface;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.WindowManager;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -79,6 +80,10 @@ public class WakeActivity extends Activity {
         lp.topMargin = dp(36);
         root.addView(awake, lp);
         awake.setOnClickListener(v -> {
+            if (new Store(this).haptics()) {
+                v.performHapticFeedback(
+                        HapticFeedbackConstants.CONFIRM);
+            }
             TripService.send(this, TripService.ACTION_AWAKE);
             finish();
         });
@@ -89,11 +94,24 @@ public class WakeActivity extends Activity {
         lp2.topMargin = dp(14);
         root.addView(snooze, lp2);
         snooze.setOnClickListener(v -> {
+            if (new Store(this).haptics()) {
+                v.performHapticFeedback(
+                        HapticFeedbackConstants.KEYBOARD_TAP);
+            }
             TripService.send(this, TripService.ACTION_SNOOZE);
             finish();
         });
 
         setContentView(root);
+        Store store = new Store(this);
+        if (store.animations()) {
+            root.setAlpha(0f);
+            root.animate().alpha(1f).setDuration(300).start();
+            mascot.setScaleX(0.85f);
+            mascot.setScaleY(0.85f);
+            mascot.animate().scaleX(1f).scaleY(1f)
+                    .setDuration(450).start();
+        }
     }
 
     private TextView text(String s, float sp, boolean bold, int color) {

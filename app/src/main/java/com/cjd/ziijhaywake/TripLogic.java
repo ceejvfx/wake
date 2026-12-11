@@ -72,7 +72,9 @@ public final class TripLogic {
                     + "\nhttps://maps.google.com/?q=%.6f,%.6f",
                     userLat, userLon, userLat, userLon, userLat, userLon));
         }
-        sb.append("\nThis is a one-time snapshot, not live tracking.");
+        sb.append("\nThis is a one-time snapshot, not live tracking."
+                + " It will not update as I move; live sharing"
+                + " is not included yet.");
         return sb.toString();
     }
 
@@ -91,6 +93,162 @@ public final class TripLogic {
         double basis = radiusM > 0 ? Math.min(radiusM, 5000)
                 : Math.max(0, wokeDistanceM);
         return 2 * basis;
+    }
+
+    // --- ride modes (jeep/bus honest approximation) ---
+
+    public static final int RIDE_GENERAL = 0;
+    public static final int RIDE_JEEPNEY = 1;
+    public static final int RIDE_BUS = 2;
+
+    public static String rideModeName(int mode) {
+        return mode == RIDE_JEEPNEY ? "Jeepney"
+                : mode == RIDE_BUS ? "Bus" : "General";
+    }
+
+    /** Fastest plausible speed, for the GPS jump-over cap. */
+    public static double rideModeMaxMps(int mode) {
+        return mode == RIDE_JEEPNEY ? 15.0
+                : mode == RIDE_BUS ? 22.0 : 30.0;
+    }
+
+    /** Suggested wake radius; a suggestion only, never forced. */
+    public static double rideModeSuggestedRadiusM(int mode) {
+        return mode == RIDE_BUS ? 800
+                : mode == RIDE_JEEPNEY ? 500 : 500;
+    }
+
+    public static String rideModeNote(int mode) {
+        if (mode == RIDE_JEEPNEY) return "Jeepney mode: the road "
+                + "line is only an approximation \u2014 your jeep "
+                + "follows its route and stops often, so the ETA "
+                + "is a range at your current speed, stops not "
+                + "counted. No traffic data is used.";
+        if (mode == RIDE_BUS) return "Bus mode: the road line is "
+                + "only an approximation \u2014 your bus follows "
+                + "its route and stops, so the ETA is a range at "
+                + "your current speed, stops not counted. No "
+                + "traffic data is used.";
+        return "ETA is from your current speed only. No traffic "
+                + "data is used.";
+    }
+
+    /**
+     * Speed-based ETA label. General mode: one honest number at
+     * the smoothed closing speed. Jeep/bus: a range (current
+     * speed, and 60% of it for stops/slowdowns) because a single
+     * number would pretend to know the stops ahead.
+     */
+    public static String etaRangeLabel(double distanceM, double radiusM,
+                                       double closingMps, int mode) {
+        long eta = Geo.etaSeconds(distanceM, radiusM, closingMps);
+        if (eta < 0) return "--";
+        if (eta == 0) return "at your stop";
+        if (mode == RIDE_GENERAL) return Geo.formatEta(eta);
+        long slow = Math.round(eta / 0.6);
+        return Geo.formatEta(eta) + " to " + Geo.formatEta(slow)
+                + " (stops not counted)";
+    }
+
+    /**
+     * Smoothed closing speed toward the stop for the ETA.
+     * Blends GPS speed with how fast the distance is actually
+     * shrinking, so heading the wrong way or crawling in traffic
+     * honestly stretches the ETA instead of faking it. Stale or
+     * teleporting fixes are ignored.
+     */
+    public static final class SpeedEta {
+        private double prevDistM = -1;
+        private long prevAtMs = -1;
+        private double closingMps = -1;
+
+        public double onFix(double distanceM, double gpsSpeedMps,
+                            long nowMs) {
+            double sample = -1;
+            if (prevDistM >= 0 && prevAtMs > 0) {
+                double dt = (nowMs - prevAtMs) / 1000.0;
+                if (dt >= 1 && dt <= 120) {
+                    double closing = (prevDistM - distanceM) / dt;
+                    if (closing > -5 && closing < 45) sample = closing;
+                }
+            }
+            if (sample < 0 && gpsSpeedMps >= 0) sample = gpsSpeedMps;
+            else if (sample >= 0 && gpsSpeedMps >= 0) {
+                sample = 0.65 * sample + 0.35 * gpsSpeedMps;
+            }
+            if (sample >= 0) {
+                closingMps = closingMps < 0 ? sample
+                        : 0.55 * closingMps + 0.45 * sample;
+                if (closingMps < 0) closingMps = 0;
+            }
+            prevDistM = distanceM;
+            prevAtMs = nowMs;
+            return closingMps;
+        }
+
+        public double closingMps() { return closingMps; }
+        public void reset() {
+            prevDistM = -1; prevAtMs = -1; closingMps = -1;
+        }
+    }
+
+    // --- alarm trust gate (accuracy + staleness) ---
+
+    public static final long MAX_FIX_AGE_MS = 30_000;
+
+    /**
+     * May this fix fire the wake alarm? Audit fix: any fix used
+     * to fire it, including a stale cached fix from before the
+     * trip and a coarse network fix hundreds of meters off.
+     * Fresh fixes inside the radius fire when accuracy is sane
+     * for the radius, or when even the worst case is inside.
+     */
+    public static boolean alarmTrusted(double distanceM, double radiusM,
+                                       double accuracyM, long ageMs) {
+        if (distanceM < 0 || distanceM > radiusM) return false;
+        if (ageMs < 0 || ageMs > MAX_FIX_AGE_MS) return false;
+        if (accuracyM < 0) return distanceM <= radiusM * 0.8;
+        if (distanceM + accuracyM <= radiusM) return true;
+        if (accuracyM <= Math.max(75, radiusM * 0.5)) return true;
+        return distanceM <= radiusM * 0.5 && accuracyM <= radiusM;
+    }
+
+    /** Early warning is gentler, so its gate is looser, but a
+     *  stale fix still must not fire it. */
+    public static boolean earlyTrusted(double distanceM, double radiusM,
+                                       double accuracyM, long ageMs) {
+        if (ageMs < 0 || ageMs > MAX_FIX_AGE_MS) return false;
+        if (distanceM <= radiusM || distanceM > radiusM * 2) return false;
+        return accuracyM < 0 || accuracyM <= Math.max(150, radiusM);
+    }
+
+    /**
+     * Closest approach of the segment between two fixes to the
+     * stop. Arms missed-stop rescue even when one GPS gap jumps
+     * clean over the stop and neither endpoint was ever near.
+     */
+    public static double segmentClosestM(double lat1, double lon1,
+                                         double lat2, double lon2,
+                                         double destLat, double destLon) {
+        double kx = 111320.0 * Math.cos(Math.toRadians(destLat));
+        double ky = 110540.0;
+        double ax = (lon1 - destLon) * kx, ay = (lat1 - destLat) * ky;
+        double bx = (lon2 - destLon) * kx, by = (lat2 - destLat) * ky;
+        double dx = bx - ax, dy = by - ay;
+        double len2 = dx * dx + dy * dy;
+        double t = len2 <= 0 ? 0
+                : Math.max(0, Math.min(1, -(ax * dx + ay * dy) / len2));
+        return Math.hypot(ax + t * dx, ay + t * dy);
+    }
+
+    /** Plain-text crash report the user can copy and send. */
+    public static String crashReport(String appVersion, String device,
+                                     String whenLabel, String stack) {
+        return "Wake by CJVFX crash report\n"
+                + "Version: " + appVersion + "\n"
+                + "Phone: " + device + "\n"
+                + "When: " + whenLabel + "\n\n"
+                + (stack == null ? "(no details)" : stack);
     }
 
     // --- missed-stop rescue ---
@@ -131,9 +289,26 @@ public final class TripLogic {
          * accuracy are ignored entirely.
          */
         public boolean onFix(double distanceM, double accuracyM) {
+            return onFix(distanceM, accuracyM, distanceM);
+        }
+
+        /**
+         * As above, plus the closest approach of the segment
+         * from the previous fix to this one. A fast ride with a
+         * long GPS gap can jump over the stop with neither
+         * endpoint inside 1.5 x radius; the segment still arms
+         * the detector. Segment arming tolerates accuracy up to
+         * 150 m; the beyond-streak still needs good fixes.
+         */
+        public boolean onFix(double distanceM, double accuracyM,
+                             double segmentClosestM) {
             if (triggered) return false;
             if (distanceM < 0) return false;
-            if (accuracyM < 0 || accuracyM > MAX_ACCURACY_M) return false;
+            if (accuracyM < 0 || accuracyM > 150) return false;
+            if (segmentClosestM >= 0 && segmentClosestM < closestM) {
+                closestM = segmentClosestM;
+            }
+            if (accuracyM > MAX_ACCURACY_M) return false;
             if (distanceM < closestM) closestM = distanceM;
 
             boolean beyond = distanceM > radiusM + BEYOND_M;

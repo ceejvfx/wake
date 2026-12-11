@@ -13,7 +13,7 @@ ever slept past their stop.
 
 ## Download
 
-**[Download Wake.apk](https://github.com/ceejvfx/ceejvfx-apps/releases/download/wake-v0.19/Wake.apk)** · v0.19 · Android 8.0+
+**[Download Wake.apk](https://github.com/ceejvfx/ceejvfx-apps/releases/download/wake-v0.20/Wake.apk)** · v0.20 · Android 8.0+
 
 Or get it free in the **CJ Hub** — the home of every CJVFX
 app: https://github.com/ceejvfx/ceejvfx-apps
@@ -79,9 +79,24 @@ on low-end phones.
   for one-tap trips to your last place, and an opt-in watch that
   auto-starts a trip when you seem to be riding
 - **Share a trip snapshot** — a one-time location link with
-  distance and ETA (not live tracking)
+  distance and ETA (not live tracking; live sharing is not
+  included yet, and the snapshot says so)
+- **Jeepney / Bus ride modes** — honest approximation: the road
+  line may differ from your ride's route, and the ETA is a range
+  from your real closing speed (stops not counted, no fake
+  traffic data)
+- **Saved routes** — keep a road route on the phone and reuse
+  it fully offline
+- **Weather at your stop** — Open-Meteo, online-only, fetched
+  only when you tap and cached after; trips never need it
 - **Trip history and stats** — past rides at a glance
-- **Light / Dark / Automatic theme**
+- **Light / Dark / Automatic theme**, accent colors, haptic
+  taps and animations (each can be turned off)
+- **What's new** after an update, and a copyable crash report
+  if Wake ever crashes (saved on the phone only, never sent)
+
+**Works offline — online just makes it better. Online: fresher
+maps, weather, updates.**
 
 ## How it works
 
@@ -107,9 +122,14 @@ on low-end phones.
   on-device; your location is never uploaded anywhere.
 - **OpenStreetMap / OSRM** are used only when you search for a
   place by name, load or download map tiles, or fetch the road
-  route — the same way any map app would. Saved places and
-  trips themselves never leave the device, except a snapshot
-  you choose to share.
+  route — the same way any map app would.
+- **Open-Meteo weather** is fetched only when you tap Check
+  weather, sending your stop's coordinates; the result is
+  cached on the phone. Nothing weather-related runs in the
+  background.
+- Saved places, trips, saved routes and crash reports never
+  leave the device, except a snapshot or report you choose to
+  share.
 
 ## About
 

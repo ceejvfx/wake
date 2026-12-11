@@ -3,6 +3,8 @@ package com.cjd.ziijhaywake;
 import android.content.Context;
 import android.media.AudioAttributes;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.VibrationAttributes;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
@@ -87,9 +89,65 @@ final class AlertVibration {
         return vibrateAlarm(ctx, new long[]{0, ms}, -1);
     }
 
-    /** Settings "Test vibration": two strong pulses, alarm path. */
+    static boolean hasAmplitudeControl(Context ctx) {
+        Vibrator v = vibrator(ctx);
+        return v != null && v.hasVibrator() && v.hasAmplitudeControl();
+    }
+
+    /** One waveform at full amplitude with a given usage. */
+    private static boolean vibrateUsage(Context ctx, long[] timings,
+                                        int usage) {
+        Vibrator v = vibrator(ctx);
+        if (v == null || !v.hasVibrator()) return false;
+        int[] amplitudes = new int[timings.length];
+        for (int i = 0; i < timings.length; i++) {
+            amplitudes[i] = (i % 2 == 1) ? 255 : 0;
+        }
+        VibrationEffect effect = VibrationEffect.createWaveform(
+                timings, amplitudes, -1);
+        try {
+            if (usage < 0) {
+                v.vibrate(effect);
+            } else if (Build.VERSION.SDK_INT >= 33) {
+                v.vibrate(effect, new VibrationAttributes.Builder()
+                        .setUsage(usage).build());
+            } else {
+                v.vibrate(effect, new AudioAttributes.Builder()
+                        .setUsage(usage)
+                        .setContentType(
+                                AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build());
+            }
+        } catch (Exception e) {
+            try { v.vibrate(effect); } catch (Exception ignored) {}
+        }
+        return true;
+    }
+
+    /**
+     * Settings "Test vibration": the strongest pattern we can ask
+     * for — long continuous max-amplitude buzzes, tried through
+     * every usage route in turn (alarm, then ringtone, then plain),
+     * because some phones silence one route (e.g. alarm vibration
+     * intensity set to off) while another still works. Runs from
+     * the foreground Settings screen. About 5 seconds total.
+     */
     static boolean test(Context ctx) {
-        return vibrateAlarm(ctx, new long[]{0, 450, 180, 450}, -1);
+        if (!hasVibrator(ctx)) return false;
+        final Context app = ctx.getApplicationContext();
+        final long[] strong = {0, 1400};
+        int alarm = Build.VERSION.SDK_INT >= 33
+                ? VibrationAttributes.USAGE_ALARM
+                : AudioAttributes.USAGE_ALARM;
+        int ring = Build.VERSION.SDK_INT >= 33
+                ? VibrationAttributes.USAGE_RINGTONE
+                : AudioAttributes.USAGE_NOTIFICATION_RINGTONE;
+        vibrateUsage(app, strong, alarm);
+        Handler h = new Handler(Looper.getMainLooper());
+        h.postDelayed(() -> vibrateUsage(app, strong, ring), 1700);
+        h.postDelayed(() -> vibrateUsage(app, new long[]{0, 2000}, -1),
+                3400);
+        return true;
     }
 
     static void cancel(Context ctx) {

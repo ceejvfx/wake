@@ -31,6 +31,8 @@ public final class TripState {
     public volatile double startDistanceM = -1;
     /** True once missed-stop rescue has fired this trip. */
     public volatile boolean missed;
+    /** Smoothed closing speed toward the stop; -1 unknown. */
+    public volatile double closingMps = -1;
 
     private Listener listener;
 
@@ -55,6 +57,7 @@ public final class TripState {
         snoozeUntil = 0;
         startDistanceM = -1;
         missed = false;
+        closingMps = -1;
         destLat = destLon = Double.NaN;
         userLat = userLon = Double.NaN;
         notifyChanged();

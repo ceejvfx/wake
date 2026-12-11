@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Set;
 import com.cjd.ziijhaywake.RouteLogic;
 import com.cjd.ziijhaywake.TripLogic;
+import com.cjd.ziijhaywake.WeatherLogic;
 
 /** Desktop tests for Wake by CJVFX's pure location math. */
 public class TestWake {
@@ -690,6 +691,95 @@ public class TestWake {
                         .equals("Now")
                 && NavLogic.bannerDistanceLabel(5, true)
                         .equals("Arriving"));
+
+        // --- v0.20 audit: GPS cannot jump over the stop ---
+        check("audit: fixed 30s capped on fast approach",
+                Geo.effectivePollMs(30, 900, 100, 25) < 30000
+                && Geo.effectivePollMs(30, 900, 100, 25) >= 1500);
+        check("audit: fixed 30s capped, speed unknown",
+                Geo.effectivePollMs(30, 900, 100, -1, 22) < 30000);
+        check("audit: fixed 30s still honored far away",
+                Geo.effectivePollMs(30, 20000, 500, 10) == 30000);
+        check("audit: min-distance capped by remaining",
+                Geo.minDistanceM(1600, 500, 10) <= 550f
+                && Geo.minDistanceM(20000, 500, 10) == 100f);
+        // Segment arming: both endpoints 800 m out, path crosses stop
+        double seg = TripLogic.segmentClosestM(
+                14.6760, 121.0360, 14.6760, 121.0514,
+                14.6760, 121.0437);
+        check("audit: segment closest crosses stop", seg < 30);
+        TripLogic.MissedStopDetector dJump =
+                new TripLogic.MissedStopDetector(100);
+        boolean tj = false;
+        tj |= dJump.onFix(800, 10, 800);
+        tj |= dJump.onFix(800, 10, seg);
+        check("audit: jumped-over segment arms detector",
+                dJump.wasNear() && !tj);
+        tj |= dJump.onFix(400, 10, 400);
+        tj |= dJump.onFix(500, 10, 500);
+        tj |= dJump.onFix(650, 10, 650);
+        check("audit: jumped-over then away triggers", tj);
+        // Alarm trust gate
+        check("audit: fresh accurate fix fires",
+                TripLogic.alarmTrusted(300, 500, 20, 1000));
+        check("audit: stale fix never fires",
+                !TripLogic.alarmTrusted(300, 500, 20, 120000));
+        check("audit: coarse fix at small radius held",
+                !TripLogic.alarmTrusted(90, 100, 400, 1000));
+        check("audit: certain-inside coarse fix fires",
+                TripLogic.alarmTrusted(100, 500, 300, 1000));
+        check("audit: outside radius never fires",
+                !TripLogic.alarmTrusted(600, 500, 10, 1000));
+        check("audit: early warning stale held",
+                !TripLogic.earlyTrusted(800, 500, 20, 99999)
+                && TripLogic.earlyTrusted(800, 500, 20, 1000));
+        // Speed-based ETA
+        TripLogic.SpeedEta se = new TripLogic.SpeedEta();
+        se.onFix(5000, 10, 1000);
+        double closing = se.onFix(4900, 10, 11000);
+        check("eta: closing speed tracked",
+                closing > 8 && closing < 12);
+        TripLogic.SpeedEta seStop = new TripLogic.SpeedEta();
+        seStop.onFix(5000, 0, 1000);
+        double stopped = seStop.onFix(5000, 0, 31000);
+        check("eta: stopped means no fake ETA",
+                TripLogic.etaRangeLabel(5000, 500, stopped, 0)
+                        .equals("--"));
+        check("eta: jeep range honest",
+                TripLogic.etaRangeLabel(6500, 500, 10,
+                        TripLogic.RIDE_JEEPNEY)
+                        .contains("stops not counted"));
+        check("eta: general single number",
+                !TripLogic.etaRangeLabel(6500, 500, 10,
+                        TripLogic.RIDE_GENERAL).contains("to"));
+        check("ride modes: bus slower cap than general, jeep slowest",
+                TripLogic.rideModeMaxMps(1)
+                        < TripLogic.rideModeMaxMps(2)
+                && TripLogic.rideModeMaxMps(2)
+                        < TripLogic.rideModeMaxMps(0));
+        // Weather parse + labels
+        WeatherLogic.Weather wx = WeatherLogic.parse(
+                "{\"current\":{\"temperature_2m\":31.4,"
+                + "\"weather_code\":61,\"wind_speed_10m\":12.0}}",
+                1000);
+        check("weather: open-meteo parse",
+                wx != null && wx.code == 61
+                && wx.label().contains("Light rain")
+                && wx.label().contains("31"));
+        check("weather: garbage null",
+                WeatherLogic.parse("nope", 0) == null
+                && WeatherLogic.parse("{}", 0) == null);
+        check("weather: url coords",
+                WeatherLogic.urlFor(14.676, 121.0437)
+                        .contains("latitude=14.6760"));
+        check("weather: age label",
+                WeatherLogic.ageLabel(0, 5 * 60000).contains("5 min"));
+        // Crash report + share honesty
+        check("crash report format",
+                TripLogic.crashReport("0.20", "Phone", "now", "stack")
+                        .contains("Version: 0.20"));
+        check("share: live deferred stated",
+                share.contains("live sharing is not included"));
 
         System.out.println("\n" + passed + " passed, " + failed + " failed");
         if (failed > 0) System.exit(1);

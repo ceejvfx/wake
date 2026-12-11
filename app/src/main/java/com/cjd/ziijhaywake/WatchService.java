@@ -69,16 +69,9 @@ public class WatchService extends Service implements LocationListener {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent != null && ACTION_STOP_WATCH.equals(intent.getAction())) {
-            store.setAutoStartWatch(false);
-            stopForeground(true);
-            stopSelf();
-            return START_NOT_STICKY;
-        }
-        if (!store.autoStartWatch()) {
-            stopSelf();
-            return START_NOT_STICKY;
-        }
+        // Promote first: every start here is a foreground-service
+        // start, so stopping before startForeground would crash
+        // with ForegroundServiceDidNotStartInTimeException.
         Notification notif = watchNotification();
         if (Build.VERSION.SDK_INT >= 29) {
             startForeground(NOTIF_WATCH, notif,
@@ -86,14 +79,30 @@ public class WatchService extends Service implements LocationListener {
         } else {
             startForeground(NOTIF_WATCH, notif);
         }
-        try {
-            lm.removeUpdates(this);
-            // Low-power cadence: a fix about every 30 s / 100 m.
-            lm.requestLocationUpdates(LocationManager.GPS_PROVIDER,
-                    30_000, 100f, this, Looper.getMainLooper());
-            lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER,
-                    30_000, 100f, this, Looper.getMainLooper());
-        } catch (SecurityException ignored) {}
+        if (intent != null && ACTION_STOP_WATCH.equals(intent.getAction())) {
+            store.setAutoStartWatch(false);
+            stopForeground(true);
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        if (!store.autoStartWatch()) {
+            stopForeground(true);
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        try { lm.removeUpdates(this); } catch (Exception ignored) {}
+        // Low-power cadence: a fix about every 30 s / 100 m.
+        // Missing provider throws IllegalArgumentException.
+        for (String provider : new String[]{
+                LocationManager.GPS_PROVIDER,
+                LocationManager.NETWORK_PROVIDER}) {
+            try {
+                if (lm.getProvider(provider) == null) continue;
+                lm.requestLocationUpdates(provider,
+                        30_000, 100f, this, Looper.getMainLooper());
+            } catch (SecurityException
+                    | IllegalArgumentException ignored) {}
+        }
         return START_STICKY;
     }
 

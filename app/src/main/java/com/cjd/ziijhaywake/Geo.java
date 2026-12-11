@@ -57,11 +57,36 @@ public final class Geo {
      */
     public static long effectivePollMs(int fixedSec, double distanceM,
                                        double radiusM, double speedMps) {
+        return effectivePollMs(fixedSec, distanceM, radiusM, speedMps, 25.0);
+    }
+
+    /**
+     * As above, with the fastest speed this ride could plausibly
+     * reach (jeep/bus mode lowers it). Audit fix: a fixed 30 s
+     * interval used to be honored until twice the radius, so at
+     * highway speed one gap could jump clean over a small wake
+     * radius. Now the interval is always capped so the rider
+     * cannot cover more than about 70% of the remaining distance
+     * to the radius edge in one gap, at the known speed or, when
+     * speed is unknown, at the plausible maximum. The cap
+     * shrinks geometrically on approach, so no single gap can
+     * leap from outside to past the stop.
+     */
+    public static long effectivePollMs(int fixedSec, double distanceM,
+                                       double radiusM, double speedMps,
+                                       double assumedMaxMps) {
         long adaptive = pollIntervalMs(distanceM, radiusM, speedMps);
-        if (fixedSec <= 0) return adaptive;
-        long fixed = fixedSec * 1000L;
-        if (distanceM <= radiusM * 2) return Math.min(fixed, adaptive);
-        return fixed;
+        long chosen = fixedSec <= 0 ? adaptive
+                : (distanceM <= radiusM * 2
+                        ? Math.min(fixedSec * 1000L, adaptive)
+                        : fixedSec * 1000L);
+        double remaining = Math.max(0, distanceM - radiusM);
+        if (remaining <= 0) return Math.min(chosen, 1500L);
+        double capSpeed = speedMps > 1 ? speedMps
+                : Math.max(5.0, assumedMaxMps);
+        long jumpCap = Math.max(1500L,
+                (long) (remaining * 0.7 / capSpeed * 1000));
+        return Math.min(chosen, jumpCap);
     }
 
     /** Minimum movement between fixes, paired with the interval. */
@@ -72,6 +97,15 @@ public final class Geo {
         if (remaining > 2000) return 25f;
         if (remaining > 1000) return 10f;
         return 0f;
+    }
+
+    /** Min-distance paired with the interval, also capped so the
+     *  movement gate alone can never skip over the stop. */
+    public static float minDistanceM(double distanceM, double radiusM,
+                                     double speedMps) {
+        double remaining = Math.max(0, distanceM - radiusM);
+        float base = minDistanceM(distanceM, radiusM);
+        return (float) Math.min(base, remaining * 0.5);
     }
 
     /** ETA in seconds, or -1 when speed is unknown/too slow. */

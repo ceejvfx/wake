@@ -22,6 +22,8 @@ import android.view.Surface;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
 import android.view.View;
+import android.os.Handler;
+import android.os.Looper;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -76,6 +78,21 @@ public class MapView extends View {
     private static final ExecutorService io = Executors.newFixedThreadPool(4);
     private final ExecutorService routeIo =
             Executors.newSingleThreadExecutor();
+    // Completion callbacks go through the main Handler, never
+    // View.post(): post() on a detached view queues into a
+    // run-queue that may never run, which wedged
+    // routeFetchInFlight / the tile loading set forever after
+    // a tab switch mid-fetch (audit fix).
+    private final Handler mainHandler =
+            new Handler(Looper.getMainLooper());
+    private boolean pendingFit;
+    private int accentColor = 0xFF7C3AED;
+
+    public void setAccentColor(int color) {
+        accentColor = color;
+        invalidate();
+    }
+
     private final Context appCtx;
     private final File tileDir;
     private final ScaleGestureDetector scaler;
@@ -274,6 +291,10 @@ public class MapView extends View {
     @Override protected void onAttachedToWindow() {
         super.onAttachedToWindow();
         startCompass();
+        if (pendingFit) {
+            pendingFit = false;
+            fitTrip();
+        }
     }
 
     @Override protected void onDetachedFromWindow() {
@@ -774,7 +795,7 @@ public class MapView extends View {
                 // offline / no road / server error: straight guide
             }
             final RouteLogic.Route result = fetched;
-            post(() -> {
+            mainHandler.post(() -> {
                 routeFetchInFlight = false;
                 lastRouteAttemptFailed = result == null;
                 if (result != null) {
@@ -847,9 +868,20 @@ public class MapView extends View {
      *  little window, so it can never zoom out to a region). */
     public void fitTrip() {
         if (getWidth() == 0 || getHeight() == 0) {
-            post(this::fitTrip);
+            // Detached or not laid out yet: remember and fit on
+            // attach/size instead of a post() that may never run.
+            pendingFit = true;
+            if (isAttachedToWindow()) {
+                mainHandler.postDelayed(() -> {
+                    if (pendingFit && getWidth() > 0) {
+                        pendingFit = false;
+                        fitTrip();
+                    }
+                }, 50);
+            }
             return;
         }
+        pendingFit = false;
         applyCamera();
         invalidate();
     }
@@ -893,7 +925,7 @@ public class MapView extends View {
         // window instead of keeping a camera framed for the
         // full screen.
         if (w > 0 && h > 0 && tripMode && (compact || autoCamera)) {
-            post(this::fitTrip);
+            mainHandler.post(this::fitTrip);
         }
     }
 
@@ -1133,7 +1165,7 @@ public class MapView extends View {
         c.drawOval(new RectF(px - 20 * dp * ms, py - 4 * dp * ms,
                 px + 20 * dp * ms, py + 4 * dp * ms), paint);
         // exact-point dot on the coordinate
-        paint.setColor(0xFF7C3AED);
+        paint.setColor(accentColor);
         c.drawCircle(px, py, 3 * dp * ms, paint);
         paint.setColor(Color.WHITE);
         c.drawCircle(px, py, 1.4f * dp * ms, paint);
@@ -1164,7 +1196,7 @@ public class MapView extends View {
                 poleTop + flagH - 3 * dp * ms + wave * 0.6f,
                 poleX, poleTop + flagH);
         flag.close();
-        paint.setColor(0xFF7C3AED);
+        paint.setColor(accentColor);
         c.drawPath(flag, paint);
         paint.setColor(0xFF22D3EE);
         Path stripe = new Path();
@@ -1266,7 +1298,7 @@ public class MapView extends View {
                 paint.setColor(0xE6FFFFFF);
                 c.drawPath(path, paint);
                 paint.setStrokeWidth((compact ? 7.5f : 9) * dp);
-                paint.setColor(0xFF7C3AED);
+                paint.setColor(accentColor);
                 c.drawPath(path, paint);
                 paint.setStrokeWidth((compact ? 2 : 3) * dp);
                 paint.setColor(0xFFA78BFA);
@@ -1393,7 +1425,7 @@ public class MapView extends View {
                         getWidth() - chipW - 6 * dp));
                 RectF chip = new RectF(chipLeft, chipTop,
                         chipLeft + chipW, chipTop + chipH);
-                paint.setColor(0xE67C3AED);
+                paint.setColor((0xE6 << 24) | (accentColor & 0x00FFFFFF));
                 c.drawRoundRect(chip, chipH / 2f, chipH / 2f, paint);
                 paint.setColor(Color.WHITE);
                 c.drawText(road, chipLeft + padX,
@@ -1508,7 +1540,7 @@ public class MapView extends View {
         final int fz = z, fx = x, fy = y;
         io.execute(() -> {
             Bitmap loaded = loadTile(fz, fx, fy);
-            post(() -> {
+            mainHandler.post(() -> {
                 synchronized (loading) { loading.remove(key); }
                 if (loaded != null) {
                     synchronized (loading) {
