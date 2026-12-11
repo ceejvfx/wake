@@ -367,6 +367,34 @@ public class TestWake {
                 && near(back.distanceM, 12346, 1)
                 && near(back.durationS, 1500, 1)
                 && back.fetchedAtMs == 1000);
+        // --- v0.12: no solid straight line to a cached route ---
+        // L-shaped road route; rider joins near the middle, far
+        // from where the cached route started.
+        RouteLogic.Route ell = new RouteLogic.Route(
+                new double[]{14.670, 14.670, 14.680},
+                new double[]{121.040, 121.050, 121.050},
+                2100, 300, 14.670, 121.040, 14.680, 121.050, t0);
+        check("cache usable joining mid-route",
+                RouteLogic.usableFor(ell, 14.6702, 121.0450,
+                        14.680, 121.050));
+        RouteLogic.Route trimmed = RouteLogic.trimmedFor(
+                ell, 14.6702, 121.0450);
+        check("trimmed route starts at nearest road point",
+                trimmed != null && trimmed.points() >= 2
+                && Math.abs(trimmed.lats[0] - 14.670) < 0.001
+                && Math.abs(trimmed.lons[0] - 121.0450) < 0.001
+                && trimmed.distanceM < ell.distanceM);
+        check("trimmed route never starts at rider",
+                Math.abs(trimmed.lats[0] - 14.6702) > 0.0001);
+        check("off-route rider triggers reroute after throttle",
+                RouteLogic.shouldRefresh(ell, t0,
+                        14.665, 121.045, 14.680, 121.050, t0 + 21000)
+                && !RouteLogic.shouldRefresh(ell, t0,
+                        14.665, 121.045, 14.680, 121.050, t0 + 5000));
+        double[] np = NavLogic.nearestPointOnRoute(
+                ell, 14.665, 121.045);
+        check("nearest point lies on polyline",
+                np[0] > 400 && Math.abs(np[2] - 14.670) < 0.001);
         check("cache decode garbage null",
                 RouteLogic.decode("junk") == null
                 && RouteLogic.decode("") == null

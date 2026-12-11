@@ -16,7 +16,10 @@ import java.util.Locale;
  * Routes come from the public OSRM demo router (driving profile,
  * the roads jeepneys and buses use). No API key. When there is
  * no route (offline, no road, server error) the map falls back
- * to a straight dashed guide and says so.
+ * to a faint dotted straight guide and says so. The road line
+ * itself is only ever the OSRM polyline: a rider joining a
+ * cached route mid-way gets the route trimmed to the nearest
+ * road point, never a solid straight segment across buildings.
  */
 public final class RouteLogic {
 
@@ -125,6 +128,13 @@ public final class RouteLogic {
         }
         double moved = Geo.distanceMeters(route.fromLat, route.fromLon,
                 userLat, userLon);
+        // Off the polyline (e.g. joined a cached route from
+        // somewhere else): reroute from here so the fresh route
+        // starts at the rider. Throttled to once per 20 s.
+        if (NavLogic.nearestOnRoute(route, userLat, userLon)[0] > 80
+                && sinceAttempt >= 20_000) {
+            return true;
+        }
         long age = nowMs - route.fetchedAtMs;
         if (moved >= REFRESH_MOVE_M && sinceAttempt >= REFRESH_MIN_GAP_MS) {
             return true;
@@ -135,8 +145,10 @@ public final class RouteLogic {
 
     /**
      * Is a cached route still honest to draw for this rider/stop?
-     * Same stop, and the rider is still near where the route
-     * starts; otherwise the straight guide is more truthful.
+     * Same stop, and the rider is within 1 km of some point on
+     * the polyline (not necessarily its start: joining mid-route
+     * is fine because drawing trims to the nearest road point).
+     * Farther than that, the route says nothing about this ride.
      */
     public static boolean usableFor(Route route, double userLat,
                                     double userLon, double destLat,
@@ -144,8 +156,61 @@ public final class RouteLogic {
         if (route == null || route.points() < 2) return false;
         if (Geo.distanceMeters(route.destLat, route.destLon,
                 destLat, destLon) > DEST_CHANGED_M) return false;
-        return Geo.distanceMeters(route.fromLat, route.fromLon,
-                userLat, userLon) <= 1000;
+        return NavLogic.nearestOnRoute(route, userLat, userLon)[0]
+                <= 1000;
+    }
+
+    /**
+     * The part of the route still ahead of the rider: geometry
+     * from the nearest point on the polyline to the stop, with
+     * remaining distance/time and only the steps still ahead.
+     * This is what gets drawn and navigated, so a cached route
+     * whose start is far behind never produces a straight
+     * segment from the rider across buildings.
+     */
+    public static Route trimmedFor(Route route, double userLat,
+                                   double userLon) {
+        if (route == null || route.points() < 2) return route;
+        double[] near = NavLogic.nearestPointOnRoute(route,
+                userLat, userLon);
+        int seg = (int) near[4];
+        if (seg < 0) return route;
+        double[] cum = NavLogic.cumulative(route);
+        double total = cum[cum.length - 1];
+        double progress = near[1];
+        // Already at the start: nothing to trim.
+        if (progress < 1) return route;
+        List<Double> la = new ArrayList<>();
+        List<Double> lo = new ArrayList<>();
+        la.add(near[2]); lo.add(near[3]);
+        for (int i = seg + 1; i < route.points(); i++) {
+            la.add(route.lats[i]);
+            lo.add(route.lons[i]);
+        }
+        if (la.size() < 2) { // at/past the final point
+            la.add(route.lats[route.points() - 1]);
+            lo.add(route.lons[route.points() - 1]);
+        }
+        double[] lats = new double[la.size()];
+        double[] lons = new double[lo.size()];
+        for (int i = 0; i < la.size(); i++) {
+            lats[i] = la.get(i); lons[i] = lo.get(i);
+        }
+        double remaining = Math.max(0, total - progress);
+        double frac = total > 0 ? remaining / total : 0;
+        List<Step> steps = new ArrayList<>();
+        for (Step st : route.steps) {
+            boolean last = st == route.steps.get(route.steps.size() - 1);
+            if (last || NavLogic.stepProgress(route, st)
+                    >= progress - 15) {
+                steps.add(st);
+            }
+        }
+        return new Route(lats, lons,
+                route.distanceM > 0 ? route.distanceM * frac : remaining,
+                route.durationS > 0 ? route.durationS * frac : 0,
+                userLat, userLon, route.destLat, route.destLon,
+                route.fetchedAtMs, steps);
     }
 
     /**

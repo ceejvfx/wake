@@ -1717,8 +1717,9 @@ public class MainActivity extends Activity {
                             : "");
             if (tripMapHint != null) {
                 tripMapHint.setText("Tap the map to enlarge. The "
-                        + "violet line follows the road to your stop "
-                        + "(" + road + ", "
+                        + "violet line follows the road to your stop; "
+                        + "a faint dotted grey line only connects you "
+                        + "to the road. (" + road + ", "
                         + (routeCached ? "cached road route"
                                 : "route by OSRM")
                         + "). Driving-route guide \u2014 jeep/bus "
@@ -1737,7 +1738,7 @@ public class MainActivity extends Activity {
         } else {
             if (tripMapHint != null) {
                 tripMapHint.setText("Tap the map to enlarge. No road "
-                        + "route right now, so the dashed violet line "
+                        + "route right now, so the faint dotted grey line "
                         + "is a straight guide (offline) pointing at "
                         + "your stop. Drag or pinch to explore "
                         + "\u2014 Recenter brings both of you back.");

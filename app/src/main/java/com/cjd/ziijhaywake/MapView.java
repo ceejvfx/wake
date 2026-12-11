@@ -285,12 +285,34 @@ public class MapView extends View {
         reportRouteState();
     }
 
-    /** The route to draw, or null for the straight-guide fallback. */
+    // Trimmed-route cache: trimming allocates, and the flag
+    // animation redraws every 60 ms, so only re-trim when the
+    // route or the rider's along-route position bucket changes.
+    private RouteLogic.Route trimmedCache;
+    private long trimmedForFetchedAt = -1;
+    private long trimmedBucket = Long.MIN_VALUE;
+
+    /**
+     * The route to draw/navigate: the road polyline trimmed to
+     * the nearest road point ahead of the rider, or null for
+     * the faint dotted straight-guide fallback. Never includes
+     * a straight segment from the rider.
+     */
     private RouteLogic.Route activeRoute() {
         if (!hasDest || !hasUser) return null;
         RouteLogic.Route r = sharedRoute;
-        return RouteLogic.usableFor(r, userLat, userLon, destLat, destLon)
-                ? r : null;
+        if (!RouteLogic.usableFor(r, userLat, userLon, destLat, destLon)) {
+            return null;
+        }
+        double progress = NavLogic.nearestOnRoute(r, userLat, userLon)[1];
+        long bucket = Math.round(progress / 25.0);
+        if (trimmedCache == null || trimmedForFetchedAt != r.fetchedAtMs
+                || trimmedBucket != bucket) {
+            trimmedCache = RouteLogic.trimmedFor(r, userLat, userLon);
+            trimmedForFetchedAt = r.fetchedAtMs;
+            trimmedBucket = bucket;
+        }
+        return trimmedCache;
     }
 
     private void reportRouteState() {
@@ -326,7 +348,7 @@ public class MapView extends View {
      * Fetch the road route from OSRM off the UI thread, throttled
      * by RouteLogic (moved 150 m / 30 s / new stop; failed tries
      * retry at most every 30 s). Any failure simply leaves the
-     * straight dashed guide, labelled as such by the UI.
+     * faint dotted straight guide, labelled as such by the UI.
      */
     private void maybeFetchRoute() {
         if (!tripMode || !hasDest || !hasUser) return;
@@ -650,6 +672,25 @@ public class MapView extends View {
         }
     }
 
+    /**
+     * Faint dotted grey connector (rider to nearest road point,
+     * stop to road end, or the offline straight guide). Thin,
+     * grey and dotted so it can never be mistaken for the solid
+     * violet road route. Skipped when the points already meet.
+     */
+    private void drawDottedConnector(Canvas c, float x1, float y1,
+                                     float x2, float y2) {
+        if (Math.hypot(x2 - x1, y2 - y1) < 6 * dp) return;
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeCap(Paint.Cap.ROUND);
+        paint.setPathEffect(new DashPathEffect(
+                new float[]{1.5f * dp, 5 * dp}, 0));
+        paint.setStrokeWidth(2 * dp);
+        paint.setColor(dark ? 0x99CCCCCC : 0x99888888);
+        c.drawLine(x1, y1, x2, y2, paint);
+        paint.setPathEffect(null);
+    }
+
     private void drawTripOverlay(Canvas c) {
         if (hasDest && hasUser) {
             float ux = projX(userLon), uy = projY(userLat);
@@ -659,17 +700,17 @@ public class MapView extends View {
             paint.setStrokeCap(Paint.Cap.ROUND);
             paint.setStrokeJoin(Paint.Join.ROUND);
             if (route != null) {
-                // Real road route (OSRM): solid violet polyline
-                // following the roads, white casing underneath.
-                // Short connectors join the blue dot and C2's feet
-                // to the snapped road ends.
+                // Real road route (OSRM): ONLY the road polyline,
+                // trimmed to the nearest road point. It never
+                // starts at the blue dot, so joining a cached
+                // route can never draw a solid straight line
+                // across buildings (the old violet triangle).
                 Path path = new Path();
-                path.moveTo(ux, uy);
                 for (int k = 0; k < route.points(); k++) {
-                    path.lineTo(projX(route.lons[k]),
-                            projY(route.lats[k]));
+                    float x = projX(route.lons[k]);
+                    float y = projY(route.lats[k]);
+                    if (k == 0) path.moveTo(x, y); else path.lineTo(x, y);
                 }
-                path.lineTo(dx, dy);
                 paint.setPathEffect(null);
                 paint.setStrokeWidth(7 * dp);
                 paint.setColor(0xCCFFFFFF);
@@ -677,22 +718,19 @@ public class MapView extends View {
                 paint.setStrokeWidth(4 * dp);
                 paint.setColor(0xFF7C3AED);
                 c.drawPath(path, paint);
+                // Faint dotted grey connectors where the rider /
+                // stop sit off the road line: clearly NOT part
+                // of the route (thin, grey, dotted, no casing).
+                drawDottedConnector(c, ux, uy,
+                        projX(route.lons[0]), projY(route.lats[0]));
+                drawDottedConnector(c, dx, dy,
+                        projX(route.lons[route.points() - 1]),
+                        projY(route.lats[route.points() - 1]));
             } else {
-                // No road route (offline / no road): straight
-                // dashed guide, labelled "straight guide
-                // (offline)" by the UI. Dashes march to the stop.
-                paint.setPathEffect(null);
-                paint.setStrokeWidth(6 * dp);
-                paint.setColor(0xCCFFFFFF);
-                c.drawLine(ux, uy, dx, dy, paint);
-                float phase = -((System.currentTimeMillis() / 40) % 24) * dp;
-                paint.setPathEffect(new DashPathEffect(
-                        new float[]{13 * dp, 11 * dp}, phase));
-                paint.setStrokeWidth(3.5f * dp);
-                paint.setColor(0xFF7C3AED);
-                c.drawLine(ux, uy, dx, dy, paint);
-                paint.setPathEffect(null);
-                postInvalidateDelayed(60); // marching dashes
+                // No road route (offline / no road): faint dotted
+                // grey straight guide, labelled as such by the
+                // UI. Never solid, never violet.
+                drawDottedConnector(c, ux, uy, dx, dy);
             }
             paint.setStyle(Paint.Style.FILL);
         }

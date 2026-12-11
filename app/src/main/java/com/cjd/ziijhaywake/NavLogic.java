@@ -70,6 +70,47 @@ public final class NavLogic {
         return new double[]{bestDist, bestProgress};
     }
 
+    /**
+     * Nearest point on the polyline, as
+     * {offRouteMeters, progressMeters, lat, lon, segmentIndex}.
+     * The lat/lon is where a rider off the route would join it;
+     * drawing uses it so the road line itself is only ever the
+     * polyline, never a straight segment from the rider.
+     */
+    public static double[] nearestPointOnRoute(RouteLogic.Route r,
+                                               double lat, double lon) {
+        if (r == null || r.points() < 2) {
+            return new double[]{-1, 0, lat, lon, -1};
+        }
+        double[] cum = cumulative(r);
+        double kx = 111320.0 * Math.cos(Math.toRadians(lat));
+        double ky = 110540.0;
+        double bestDist = Double.MAX_VALUE, bestProgress = 0;
+        double bestLat = r.lats[0], bestLon = r.lons[0];
+        int bestSeg = 0;
+        for (int i = 1; i < r.points(); i++) {
+            double ax = (r.lons[i - 1] - lon) * kx;
+            double ay = (r.lats[i - 1] - lat) * ky;
+            double bx = (r.lons[i] - lon) * kx;
+            double by = (r.lats[i] - lat) * ky;
+            double dx = bx - ax, dy = by - ay;
+            double len2 = dx * dx + dy * dy;
+            double t = len2 == 0 ? 0
+                    : Math.max(0, Math.min(1, -(ax * dx + ay * dy) / len2));
+            double px = ax + dx * t, py = ay + dy * t;
+            double dist = Math.hypot(px, py);
+            if (dist < bestDist) {
+                bestDist = dist;
+                bestProgress = cum[i - 1] + t * (cum[i] - cum[i - 1]);
+                bestLat = r.lats[i - 1] + t * (r.lats[i] - r.lats[i - 1]);
+                bestLon = r.lons[i - 1] + t * (r.lons[i] - r.lons[i - 1]);
+                bestSeg = i - 1;
+            }
+        }
+        return new double[]{bestDist, bestProgress, bestLat, bestLon,
+                bestSeg};
+    }
+
     /** Along-route position of a maneuver (its nearest point). */
     public static double stepProgress(RouteLogic.Route r,
                                       RouteLogic.Step step) {
