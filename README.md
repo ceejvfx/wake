@@ -1,0 +1,103 @@
+<p align="center">
+  <img src="https://raw.githubusercontent.com/ziijhayvfx/ziijhaywake/main/banner.png" alt="ZiiJHayWake — Wake up at your stop" width="100%">
+</p>
+
+<h1 align="center">ZiiJHayWake</h1>
+
+<p align="center"><b>Wake up at your stop.</b></p>
+
+Save your stop once, start a trip, and sleep. ZiiJHayWake watches
+GPS quietly in the background and wakes you when you are close —
+perfect for jeepney, bus, and train rides, and for anyone who has
+ever slept past their stop.
+
+## Download
+
+**[Download ZiiJHayWake.apk](https://github.com/ziijhayvfx/ziijhay-apps/releases/download/wake-v0.7/ZiiJHayWake.apk)** · v0.7 · Android 8.0+
+
+Or get it free in the **ZiiJhay Hub** — the home of every ZiiJHayy
+app: https://github.com/ziijhayvfx/ziijhay-apps
+
+Lightweight, English, made for everyone — no root needed, works
+on low-end phones.
+
+## Features
+
+- **Save your stop three ways** — your current GPS location, a pin
+  dropped on the map, or search by name (OpenStreetMap)
+- **Wake radius per place** — 300 m / 500 m / 1 km presets, or any
+  radius from 100 m to 5 km
+- **C2 standing on the road at your stop**, holding a flag, marks
+  your destination on the trip map
+- **Trip map + full-screen tappable map** — live position, speed,
+  ETA, distance and a "Getting close" progress bar
+- **Real road route** — a violet line follows the actual roads
+  (OSRM routing) when online, with a **turn-by-turn next-turn
+  banner, a steps list, and optional voice guidance** (off by
+  default), plus automatic reroute if you leave the route. Honest
+  note: it is a *driving-profile* guide, so a jeepney or bus may
+  take a slightly different road
+- **Offline maps** — download map tiles around a saved place or
+  your current area (zooms 13–17, up to 3 km; count and size are
+  shown before you confirm), with progress, cancel, and storage
+  management in Settings. Offline, a trip reuses the *cached*
+  route for that stop (labelled cached) or honestly falls back
+  to a dashed "straight guide (offline)"
+- **Battery-friendly adaptive GPS** — rare checks when you are
+  far, frequent checks when you are near, so a long ride does not
+  drain your phone; once a place is saved, the wake alarm itself
+  needs no internet
+- **Missed-stop rescue** — if you pass your stop and keep moving
+  away, a stronger "You passed your stop!" alarm tells you to get
+  off at the next safe stop
+- **Wake alert your way** — Vibration only, Sound only, or Both
+  (Settings), two built-in chimes with a gentle volume ramp, or
+  **your own custom wake sound** from your phone (with preview,
+  reset, and automatic fallback if the file is gone)
+- **Full-screen wake screen** over the lock screen, with
+  "I'm awake" and "Snooze 2 minutes", plus a gentle
+  "Getting close" early warning
+- **Auto-start options (off by default)** — a Quick Settings tile
+  for one-tap trips to your last place, and an opt-in watch that
+  auto-starts a trip when you seem to be riding
+- **Share a trip snapshot** — a one-time location link with
+  distance and ETA (not live tracking)
+- **Trip history and stats** — past rides at a glance
+- **Light / Dark / Automatic theme**
+
+## How it works
+
+1. **Save your stop.** Add a place from your current location,
+   drop a pin on the map, or search for it by name. Pick how
+   close you want to be when the alarm goes off — 500 m is a
+   good default.
+2. **Start a trip** to that place before you ride (or use the
+   Quick Settings tile).
+3. **Sleep.** ZiiJHayWake checks your GPS in the background —
+   rarely while you are far away, more often as you get close,
+   to save battery.
+4. **Wake up at your stop.** Inside your wake radius, the
+   full-screen alert fires over your lock screen. Tap
+   "I'm awake", or snooze for 2 more minutes if your stop is
+   still a little further.
+
+## Privacy
+
+- **No account, no tracking, no ads.** Your saved places and trip
+  history stay on your phone.
+- **The wake alarm is offline.** GPS positioning happens
+  on-device; your location is never uploaded anywhere.
+- **OpenStreetMap / OSRM** are used only when you search for a
+  place by name, load or download map tiles, or fetch the road
+  route — the same way any map app would. Saved places and
+  trips themselves never leave the device, except a snapshot
+  you choose to share.
+
+## About
+
+ZiiJHayWake is part of the ZiiJHayy app family — lightweight,
+English, Android 8.0+, built for everyone, root or no root.
+Find the whole family in the ZiiJhay Hub:
+https://github.com/ziijhayvfx/ziijhay-apps
+
+Made by Carl Justine Dagohoy / ZiiJHayy
