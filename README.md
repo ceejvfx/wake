@@ -13,13 +13,23 @@ ever slept past their stop.
 
 ## Download
 
-**[Download Wake.apk](https://github.com/ceejvfx/ceejvfx-apps/releases/download/wake-v0.23/Wake.apk)** · v0.23 · Android 8.0+
+**[Download Wake.apk](https://github.com/ceejvfx/ceejvfx-apps/releases/download/wake-v0.24/Wake.apk)** · v0.24 · Android 8.0+
 
 Or get it free in the **CJ Hub** — the home of every CJVFX
 app: https://github.com/ceejvfx/ceejvfx-apps
 
 Lightweight, English, made for everyone — no root needed, works
 on low-end phones.
+
+## What's new in 0.24
+
+Less scrolling, help in one place: compact Places / Trip /
+History, place and route actions side by side, Saved routes
+and Weather as expandable sections, and Settings grouped into
+expandable Wake alert / Trip / Map / Offline maps /
+Appearance / About. All instructions now live inside the
+**Help button** (Places and Settings) instead of spread
+across the main screens; the first-run guide still shows once.
 
 ## Features
 
