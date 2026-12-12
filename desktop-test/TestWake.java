@@ -1,3 +1,4 @@
+import com.cjd.ziijhaywake.BackLogic;
 import com.cjd.ziijhaywake.Friendly;
 import com.cjd.ziijhaywake.Geo;
 import com.cjd.ziijhaywake.GuideLogic;
@@ -811,6 +812,32 @@ public class TestWake {
         check("friendly: when today",
                 Friendly.formatWhen(System.currentTimeMillis())
                         .startsWith("Today"));
+
+        // BackLogic (v0.25): Back stays inside Wake.
+        check("back: full-screen map/dialog closes first",
+                BackLogic.decide(true, 1, 1000, 0)
+                        == BackLogic.Action.DISMISS_OVERLAY);
+        check("back: Trip tab returns to Places",
+                BackLogic.decide(false, 1, 1000, 0)
+                        == BackLogic.Action.BACK_TO_HOME_TAB);
+        check("back: History tab returns to Places",
+                BackLogic.decide(false, 2, 1000, 0)
+                        == BackLogic.Action.BACK_TO_HOME_TAB);
+        check("back: Settings tab returns to Places",
+                BackLogic.decide(false, 3, 1000, 0)
+                        == BackLogic.Action.BACK_TO_HOME_TAB);
+        check("back: first press on Places only asks",
+                BackLogic.decide(false, 0, 1000, 0)
+                        == BackLogic.Action.CONFIRM_EXIT);
+        check("back: second press inside window exits",
+                BackLogic.decide(false, 0, 2500, 1000)
+                        == BackLogic.Action.EXIT);
+        check("back: stale first press does not exit",
+                BackLogic.decide(false, 0, 3001, 1000)
+                        == BackLogic.Action.CONFIRM_EXIT);
+        check("back: non-home tab wins over pending exit press",
+                BackLogic.decide(false, 1, 1500, 1000)
+                        == BackLogic.Action.BACK_TO_HOME_TAB);
 
         System.out.println("\n" + passed + " passed, " + failed + " failed");
         if (failed > 0) System.exit(1);

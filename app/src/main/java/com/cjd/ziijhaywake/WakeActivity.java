@@ -15,6 +15,10 @@ import android.widget.TextView;
 /** Full-screen wake screen, shown over the lock screen. */
 public class WakeActivity extends Activity {
 
+    // Predictive-back callback on Android 13+ (kept as Object
+    // so older phones never load that class).
+    private Object backCallback;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -27,6 +31,43 @@ public class WakeActivity extends Activity {
                 | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON);
 
         buildUi();
+        registerBackCallback();
+    }
+
+    /**
+     * Back deliberately does nothing on the wake screen: a
+     * half-asleep press must not dismiss the alarm or drop
+     * the rider back to the lock screen. Only "I'm awake"
+     * and "Snooze 2 minutes" leave this screen.
+     */
+    private void handleBack() {
+        // Stay on the wake screen.
+    }
+
+    private void registerBackCallback() {
+        if (Build.VERSION.SDK_INT < 33) return;
+        android.window.OnBackInvokedCallback cb = this::handleBack;
+        backCallback = cb;
+        getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                cb);
+    }
+
+    @Override
+    public void onBackPressed() {
+        handleBack();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (backCallback != null && Build.VERSION.SDK_INT >= 33) {
+            getOnBackInvokedDispatcher()
+                    .unregisterOnBackInvokedCallback(
+                            (android.window.OnBackInvokedCallback)
+                                    backCallback);
+            backCallback = null;
+        }
+        super.onDestroy();
     }
 
     @Override

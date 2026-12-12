@@ -13,13 +13,22 @@ ever slept past their stop.
 
 ## Download
 
-**[Download Wake.apk](https://github.com/ceejvfx/ceejvfx-apps/releases/download/wake-v0.24/Wake.apk)** · v0.24 · Android 8.0+
+**[Download Wake.apk](https://github.com/ceejvfx/ceejvfx-apps/releases/download/wake-v0.25/Wake.apk)** · v0.25 · Android 8.0+
 
 Or get it free in the **CJ Hub** — the home of every CJVFX
 app: https://github.com/ceejvfx/ceejvfx-apps
 
 Lightweight, English, made for everyone — no root needed, works
 on low-end phones.
+
+## What's new in 0.25
+
+Back stays inside Wake: from Trip, History or Settings, Back
+returns to Places; the full-screen map and dialogs close
+first and Back never cancels a running trip; only on Places
+does Back leave, after a second press ("Press back again to
+exit"). The wake alarm screen ignores Back, so a half-asleep
+press cannot dismiss it. Predictive back on Android 13+.
 
 ## What's new in 0.24
 

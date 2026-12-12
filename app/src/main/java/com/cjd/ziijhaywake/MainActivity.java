@@ -156,6 +156,12 @@ public class MainActivity extends Activity {
     private TextToSpeech tts;
     private boolean ttsReady;
     private Dialog fullDialog;
+    // Back navigation (BackLogic): when Back was last pressed
+    // on the Places tab (double-back-to-exit), and the
+    // framework predictive-back callback on Android 13+
+    // (kept as Object so older phones never load that class).
+    private long lastRootBackAtMs;
+    private Object backCallback;
     private LinearLayout placesHost;
     private LinearLayout historyHost;
     private Runnable pendingAfterLocation;
@@ -170,6 +176,7 @@ public class MainActivity extends Activity {
         offlineMaps = new OfflineMaps(this);
         applyTheme();
         buildShell();
+        registerBackCallback();
         IntentFilter pipFilter = new IntentFilter(ACTION_PIP_CANCEL);
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(pipReceiver, pipFilter,
@@ -282,8 +289,70 @@ public class MainActivity extends Activity {
         stopPreview();
     }
 
+    /**
+     * Back moves one step inside Wake first (BackLogic): the
+     * full-screen map or a dialog closes back to the screen
+     * under it (a running trip is never cancelled by Back),
+     * any non-home tab returns to Places, and only on Places
+     * does Back leave — after a second press within two
+     * seconds ("Press back again to exit"). Dialogs handle
+     * their own Back on every Android version; the full-screen
+     * map is tracked here too so it closes even if this runs
+     * first. Search dialogs cancel the same way, after the
+     * keyboard has had its own Back press.
+     */
+    private void handleBack() {
+        if (inPip) return;
+        boolean overlay = fullDialog != null && fullDialog.isShowing();
+        long now = System.currentTimeMillis();
+        BackLogic.Action action = BackLogic.decide(overlay,
+                currentTab, now, lastRootBackAtMs);
+        switch (action) {
+            case DISMISS_OVERLAY:
+                fullDialog.dismiss();
+                break;
+            case BACK_TO_HOME_TAB:
+                lastRootBackAtMs = 0;
+                showTab(BackLogic.HOME_TAB);
+                break;
+            case EXIT:
+                finish();
+                break;
+            default:
+                lastRootBackAtMs = now;
+                toast("Press back again to exit");
+                break;
+        }
+    }
+
+    /** Android 13+: predictive back through the framework
+     *  dispatcher (no library needed). The callback is
+     *  registered once here; dialogs shown later register
+     *  their own on top, so Back closes them first. Older
+     *  phones use onBackPressed below. */
+    private void registerBackCallback() {
+        if (Build.VERSION.SDK_INT < 33) return;
+        android.window.OnBackInvokedCallback cb = this::handleBack;
+        backCallback = cb;
+        getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                cb);
+    }
+
+    @Override
+    public void onBackPressed() {
+        handleBack();
+    }
+
     @Override
     protected void onDestroy() {
+        if (backCallback != null && Build.VERSION.SDK_INT >= 33) {
+            getOnBackInvokedDispatcher()
+                    .unregisterOnBackInvokedCallback(
+                            (android.window.OnBackInvokedCallback)
+                                    backCallback);
+            backCallback = null;
+        }
         try { unregisterReceiver(pipReceiver); } catch (Exception ignored) {}
         stopVoice();
         if (tts != null) { tts.shutdown(); tts = null; }
@@ -356,6 +425,7 @@ public class MainActivity extends Activity {
     }
 
     private void showTab(int idx) {
+        if (idx != BackLogic.HOME_TAB) lastRootBackAtMs = 0;
         currentTab = idx;
         for (int i = 0; i < 4; i++) {
             int color = i == idx ? cAccent : cInkSoft;
@@ -581,15 +651,13 @@ public class MainActivity extends Activity {
     }
 
     private static final String WHATS_NEW =
-            "Less scrolling, help in one place.\n\n"
-            + "\u2022 Compact Places, Trip, History and Settings "
-            + "\u2014 main actions first, details open only when "
-            + "you tap them\n"
-            + "\u2022 All instructions now live inside the Help "
-            + "button (Places and Settings), not spread across "
-            + "the screens. The first-run guide still shows once\n"
-            + "\u2022 Settings groups (Trip, Map, Offline maps, "
-            + "Appearance, About) are expandable sections\n\n"
+            "Back now stays inside Wake.\n\n"
+            + "\u2022 From Trip, History or Settings, Back returns "
+            + "to Places instead of leaving the app\n"
+            + "\u2022 The full-screen map and dialogs close with "
+            + "Back first \u2014 a running trip is never "
+            + "cancelled by Back\n"
+            + "\u2022 On Places, press Back twice to leave\n\n"
             + "Works offline \u2014 online just makes it better.";
 
     private void showWhatsNew() {
@@ -2403,6 +2471,10 @@ public class MainActivity extends Activity {
 
     private void showFullMap() {
         fullDialog = new Dialog(this);
+        // Back closes the full-screen map to the Trip tab;
+        // it never cancels the trip or leaves the app.
+        fullDialog.setCancelable(true);
+        fullDialog.setCanceledOnTouchOutside(false);
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(cBg);
         // Safe insets: banner below the status bar, bottom bar
