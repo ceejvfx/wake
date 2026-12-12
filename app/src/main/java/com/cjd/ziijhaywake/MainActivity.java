@@ -159,6 +159,9 @@ public class MainActivity extends Activity {
     private LinearLayout placesHost;
     private LinearLayout historyHost;
     private Runnable pendingAfterLocation;
+    // Expandable sections left open across page rebuilds.
+    private final java.util.Set<String> expandedSections =
+            new java.util.HashSet<>();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -327,7 +330,7 @@ public class MainActivity extends Activity {
         LinearLayout tabBar = new LinearLayout(this);
         tabBar.setOrientation(LinearLayout.HORIZONTAL);
         tabBar.setBackgroundColor(cSurface);
-        tabBar.setPadding(0, dp(6), 0, dp(10));
+        tabBar.setPadding(0, dp(4), 0, dp(6));
         String[] names = {"Places", "Trip", "History", "Settings"};
         int[] icons = {R.drawable.ic_tab_places, R.drawable.ic_tab_trip,
                 R.drawable.ic_tab_history, R.drawable.ic_tab_settings};
@@ -338,7 +341,7 @@ public class MainActivity extends Activity {
             tab.setGravity(Gravity.CENTER);
             ImageView iv = new ImageView(this);
             iv.setImageResource(icons[i]);
-            tab.addView(iv, new LinearLayout.LayoutParams(dp(26), dp(26)));
+            tab.addView(iv, new LinearLayout.LayoutParams(dp(23), dp(23)));
             TextView tv = label(names[i], 11, false, cInkSoft);
             tv.setGravity(Gravity.CENTER);
             tab.addView(tv);
@@ -367,7 +370,7 @@ public class MainActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
-        page.setPadding(dp(18), dp(18), dp(18), dp(28));
+        page.setPadding(dp(14), dp(12), dp(14), dp(20));
         scroll.addView(page);
         pageHost.addView(scroll);
         animateIn(page);
@@ -405,11 +408,11 @@ public class MainActivity extends Activity {
         LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.VERTICAL);
         c.setBackground(rounded(cSurface, 18));
-        c.setPadding(dp(16), dp(14), dp(16), dp(14));
+        c.setPadding(dp(14), dp(11), dp(14), dp(11));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = dp(12);
+        lp.topMargin = dp(8);
         parent.addView(c, lp);
         return c;
     }
@@ -418,20 +421,7 @@ public class MainActivity extends Activity {
         TextView b = label(text, 17, true, Color.WHITE);
         b.setGravity(Gravity.CENTER);
         b.setBackground(rounded(cAccent, 16));
-        b.setPadding(dp(16), dp(14), dp(16), dp(14));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = dp(14);
-        parent.addView(b, lp);
-        return b;
-    }
-
-    private TextView softButton(LinearLayout parent, String text) {
-        TextView b = label(text, 16, true, cAccent);
-        b.setGravity(Gravity.CENTER);
-        b.setBackground(rounded(cAccentSoft, 16));
-        b.setPadding(dp(16), dp(13), dp(16), dp(13));
+        b.setPadding(dp(14), dp(12), dp(14), dp(12));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -440,21 +430,93 @@ public class MainActivity extends Activity {
         return b;
     }
 
+    private TextView softButton(LinearLayout parent, String text) {
+        TextView b = label(text, 16, true, cAccent);
+        b.setGravity(Gravity.CENTER);
+        b.setBackground(rounded(cAccentSoft, 16));
+        b.setPadding(dp(14), dp(11), dp(14), dp(11));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(8);
+        parent.addView(b, lp);
+        return b;
+    }
+
     private void header(LinearLayout page, String title, String sub) {
-        page.addView(label(title, 30, true, cInk));
+        page.addView(label(title, 26, true, cInk));
         if (sub != null) {
-            TextView s = label(sub, 15, false, cInkSoft);
-            s.setPadding(0, dp(4), 0, 0);
+            TextView s = label(sub, 13, false, cInkSoft);
+            s.setPadding(0, dp(2), 0, 0);
             page.addView(s);
         }
+    }
+
+    /** Title row with the one Help button. All instructions
+     *  live inside Help, not spread across main screens. */
+    private void headerWithHelp(LinearLayout page, String title) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.addView(label(title, 26, true, cInk),
+                new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView help = label("Help", 15, true, cAccent);
+        help.setGravity(Gravity.CENTER);
+        help.setBackground(rounded(cAccentSoft, 14));
+        help.setPadding(dp(18), dp(8), dp(18), dp(8));
+        help.setOnClickListener(v -> { haptic(v); showHelpMenu(); });
+        row.addView(help);
+        page.addView(row);
+    }
+
+    /** Expandable section: one tappable row, body closed until
+     *  tapped. Returns the body to build into. */
+    private LinearLayout expandable(LinearLayout page,
+                                    final String title,
+                                    boolean openByDefault) {
+        final boolean[] open = {expandedSections.contains(title)
+                || openByDefault};
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.setBackground(rounded(cSurface, 16));
+        head.setPadding(dp(14), dp(11), dp(12), dp(11));
+        head.addView(label(title, 16, true, cInk),
+                new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        final TextView chev = label(open[0] ? "\u25BE" : "\u25B8",
+                16, true, cAccent);
+        head.addView(chev);
+        wrap.addView(head);
+        final LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setVisibility(open[0] ? View.VISIBLE : View.GONE);
+        wrap.addView(body);
+        head.setOnClickListener(v -> {
+            haptic(v);
+            open[0] = !open[0];
+            if (open[0]) expandedSections.add(title);
+            else expandedSections.remove(title);
+            body.setVisibility(open[0] ? View.VISIBLE : View.GONE);
+            chev.setText(open[0] ? "\u25BE" : "\u25B8");
+        });
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(8);
+        page.addView(wrap, lp);
+        return body;
     }
 
     /** Clear section heading so each tab reads top to bottom:
      *  what this is, then the choices under it. */
     private void sectionTitle(LinearLayout page, String title,
                               String sub) {
-        TextView t = label(title, 20, true, cInk);
-        t.setPadding(dp(2), dp(22), 0, 0);
+        TextView t = label(title, 17, true, cInk);
+        t.setPadding(dp(2), dp(14), 0, 0);
         page.addView(t);
         if (sub != null) {
             TextView s2 = label(sub, 13, false, cInkSoft);
@@ -519,19 +581,15 @@ public class MainActivity extends Activity {
     }
 
     private static final String WHATS_NEW =
-            "Simpler to use, same Wake.\n\n"
-            + "\u2022 One-tap start: the big button on Places "
-            + "starts a trip to your last place\n"
-            + "\u2022 A short first-run guide you can dismiss "
-            + "and re-open in Settings \u2192 Help, including "
-            + "the phone Alarm vibration setting to check\n"
-            + "\u2022 Empty screens now explain what goes there "
-            + "and offer the next tap (Add your first place)\n"
-            + "\u2022 Help in Settings: how the alarm works, "
-            + "offline use, permissions in plain words, and "
-            + "vibration / sound fixes\n"
-            + "\u2022 Clearer sections and labels on Places, "
-            + "Trip, History and Settings\n\n"
+            "Less scrolling, help in one place.\n\n"
+            + "\u2022 Compact Places, Trip, History and Settings "
+            + "\u2014 main actions first, details open only when "
+            + "you tap them\n"
+            + "\u2022 All instructions now live inside the Help "
+            + "button (Places and Settings), not spread across "
+            + "the screens. The first-run guide still shows once\n"
+            + "\u2022 Settings groups (Trip, Map, Offline maps, "
+            + "Appearance, About) are expandable sections\n\n"
             + "Works offline \u2014 online just makes it better.";
 
     private void showWhatsNew() {
@@ -630,6 +688,111 @@ public class MainActivity extends Activity {
                 .setTitle(title)
                 .setView(scroll)
                 .setPositiveButton("Close", null)
+                .show();
+    }
+
+    /** The one Help button: every instruction lives in here. */
+    private void showHelpMenu() {
+        final String[] topics = {
+                "How Wake works (guide)",
+                "How the alarm works",
+                "Using Wake offline",
+                "Permissions, in plain words",
+                "Vibration or sound not working?",
+                "Places, routes and weather",
+                "Trip screen and settings, explained",
+                "Test vibration",
+                "Open Sound & vibration settings"};
+        new AlertDialog.Builder(this)
+                .setTitle("Help")
+                .setItems(topics, (d, which) -> {
+                    switch (which) {
+                        case 0: showGuide(false); break;
+                        case 1: showHelpTopic(topics[1],
+                                GuideLogic.HELP_ALARM); break;
+                        case 2: showHelpTopic(topics[2],
+                                GuideLogic.HELP_OFFLINE); break;
+                        case 3: showHelpTopic(topics[3],
+                                GuideLogic.HELP_PERMISSIONS); break;
+                        case 4: showHelpTopic(topics[4],
+                                GuideLogic.HELP_VIBRATION
+                                        + "\n\n" + vibrationDiagnostics()); break;
+                        case 5: showHelpTopic(topics[5],
+                                "Your places\n"
+                                + "Tap Start trip on a place before you "
+                                + "ride. Edit changes its name or wake "
+                                + "distance. You only save each stop "
+                                + "once \u2014 from where you are now, "
+                                + "a pin on the map, or search by name.\n\n"
+                                + "Saved routes\n"
+                                + "During a trip, tap Save this route on "
+                                + "the Trip tab. The route is kept on "
+                                + "this phone with its turn steps, so "
+                                + "the same ride works offline next "
+                                + "time.\n\n"
+                                + "Weather at your stop\n"
+                                + "Online-only and optional. Your trip "
+                                + "works offline either way.\n\n"
+                                + GuideLogic.OFFLINE_LINE
+                                + " Online: fresher maps, weather, "
+                                + "updates."); break;
+                        case 6: showHelpTopic(topics[6],
+                                "Trip screen\n"
+                                + "You can lock your phone or use other "
+                                + "apps. The trip keeps running and the "
+                                + "wake screen appears over your lock "
+                                + "screen. The floating window shrinks "
+                                + "Wake into a small map over other apps "
+                                + "(it also happens by itself when you "
+                                + "leave the app during a trip; tap it to "
+                                + "come back). Tap the map to enlarge; "
+                                + "drag or pinch to explore, Recenter "
+                                + "brings both of you back.\n\n"
+                                + "History\n"
+                                + "Estimated distance saved counts each "
+                                + "wake-up as avoiding riding one "
+                                + "wake-radius past your stop and coming "
+                                + "back (2 \u00D7 radius).\n\n"
+                                + "Settings\n"
+                                + "Auto-start is off by default. When on, "
+                                + "a visible watch checks your speed "
+                                + "about every 30 seconds; riding over "
+                                + "15 km/h for about a minute starts a "
+                                + "trip to your last place and notifies "
+                                + "you, with Cancel. It uses extra "
+                                + "battery and can be fooled by GPS in "
+                                + "tunnels or heavy traffic. The Quick "
+                                + "Settings tile starts a trip in one "
+                                + "tap without the watch.\n"
+                                + "Voice guidance speaks turns at about "
+                                + "300 m and 50 m (English), off by "
+                                + "default, and stays silent with "
+                                + "Vibration only. It is a driving-route "
+                                + "guide \u2014 jeep/bus may take a "
+                                + "slightly different road.\n"
+                                + "Map view: Navigation is the tilted "
+                                + "heading-up view; Flat is heading-up "
+                                + "without tilt; North-up keeps north "
+                                + "at the top.\n"
+                                + "Offline maps: download tiles around "
+                                + "a place before a ride with no signal "
+                                + "and the trip map works fully offline "
+                                + "there."); break;
+                        case 7: {
+                            boolean started = AlertVibration.test(this);
+                            toast(started
+                                    ? "Vibrating now \u2014 if you feel "
+                                            + "nothing, check Alarm "
+                                            + "vibration in phone Settings "
+                                            + "\u2192 Sound & vibration."
+                                    : "This phone reports no "
+                                            + "vibration motor.");
+                            break;
+                        }
+                        default: openSoundSettings(); break;
+                    }
+                })
+                .setNegativeButton("Close", null)
                 .show();
     }
 
@@ -749,11 +912,14 @@ public class MainActivity extends Activity {
         boolean fsi = canUseFullScreenIntent();
         PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
         boolean batt = pm.isIgnoringBatteryOptimizations(getPackageName());
-        LinearLayout c = card(page);
         boolean allReady = loc && notif && fsi && batt;
-        c.addView(label(allReady ? "Ready to wake you"
-                : "Wake readiness", 16, true,
-                allReady ? cGood : cInk));
+        if (allReady) {
+            LinearLayout c = card(page);
+            c.addView(label("\u2713 Ready to wake you", 15, true, cGood));
+            return;
+        }
+        LinearLayout c = card(page);
+        c.addView(label("Wake readiness", 16, true, cInk));
         StringBuilder sb = new StringBuilder();
         sb.append(loc ? "\u2713 Location" : "\u2717 Location off");
         if (loc && !hasFineLocation()) {
@@ -820,23 +986,13 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------------ places
 
     private void buildPlaces(LinearLayout page) {
-        header(page, "Wake by CJVFX",
-                "Save your stop once. Start a trip in one tap, "
-                + "then sleep.");
+        headerWithHelp(page, "Wake by CJVFX");
         LinearLayout hero = card(page);
         mascot = new MiniMascotView(this);
         mascot.setMood(TripState.get().active
                 ? MiniMascotView.Mood.TRIP : MiniMascotView.Mood.IDLE);
         hero.addView(mascot, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(130)));
-        TextView heroText = label(TripState.get().active
-                ? "Trip running to " + TripState.get().placeName
-                        + ". We will wake you when you are close."
-                : "Save your stop, start a trip, and sleep. "
-                + "We will wake you when you are close.",
-                15, false, cInkSoft);
-        heroText.setGravity(Gravity.CENTER);
-        hero.addView(heroText);
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(64)));
         // Main action, one tap: view the running trip, start to
         // the last place, or add the first place.
         Store.Place last = store.lastPlace();
@@ -858,25 +1014,7 @@ public class MainActivity extends Activity {
                 toast("Pick a place below to start your trip.");
             }
         });
-        if (action == GuideLogic.START_LAST_PLACE) {
-            TextView note = label("Your last place \u2014 one tap "
-                    + "and you can sleep. Other places are below.",
-                    13, false, cInkSoft);
-            note.setGravity(Gravity.CENTER);
-            note.setPadding(dp(8), dp(8), dp(8), 0);
-            hero.addView(note);
-        }
-        TextView offlineNote = label(
-                GuideLogic.OFFLINE_LINE
-                + " Online: fresher maps, weather, updates.",
-                13, true, cAccent);
-        offlineNote.setGravity(Gravity.CENTER);
-        offlineNote.setPadding(dp(8), dp(8), dp(8), 0);
-        hero.addView(offlineNote);
-
-        sectionTitle(page, "Your places",
-                "Tap Start trip on a place before you ride. "
-                + "Edit changes its name or wake distance.");
+        sectionTitle(page, "Your places", null);
         placesHost = new LinearLayout(this);
         placesHost.setOrientation(LinearLayout.VERTICAL);
         page.addView(placesHost);
@@ -890,15 +1028,13 @@ public class MainActivity extends Activity {
             });
         }
         savedRoutesSection(page);
-        sectionTitle(page, "Good to know", null);
-        weatherCard(page);
+        weatherCard(expandable(page, "Weather at your stop", false));
     }
 
     /** Weather at your stop: cache-first display, fetched only
      *  on tap (Open-Meteo, online-only). Trips never need it. */
     private void weatherCard(LinearLayout page) {
         LinearLayout c = card(page);
-        c.addView(label("Weather at your stop", 16, true, cInk));
         TextView body = label("", 14, false, cInkSoft);
         body.setPadding(0, dp(4), 0, 0);
         c.addView(body);
@@ -911,8 +1047,7 @@ public class MainActivity extends Activity {
                     + WeatherLogic.ageLabel(cached.fetchedAtMs,
                             System.currentTimeMillis()));
         } else {
-            body.setText("Online-only and optional \u2014 tap to "
-                    + "check. Your trip works offline either way.");
+            body.setText("Not checked yet.");
         }
         TextView btn = softButton(c, cached == null
                 ? "Check weather" : "Refresh weather");
@@ -983,43 +1118,20 @@ public class MainActivity extends Activity {
     /** Saved routes: road routes kept on the phone, offline. */
     private void savedRoutesSection(LinearLayout page) {
         List<Store.SavedRoute> routes = store.savedRoutes();
-        sectionTitle(page, "Saved routes",
-                "Road routes kept on this phone \u2014 they work "
-                + "offline, with turn steps.");
+        LinearLayout body = expandable(page,
+                "Saved routes" + (routes.isEmpty() ? ""
+                        : " (" + routes.size() + ")"),
+                !routes.isEmpty());
         if (routes.isEmpty()) {
-            LinearLayout c = card(page);
-            c.addView(label("No saved routes yet", 17, true, cInk));
-            TextView s2 = label("During a trip, tap Save this "
-                    + "route on the Trip tab. The route is kept "
-                    + "here so the same ride works offline next "
-                    + "time.", 14, false, cInkSoft);
-            s2.setPadding(0, dp(4), 0, 0);
-            c.addView(s2);
-            Store.Place last = store.lastPlace();
-            int act = GuideLogic.nextAction(
-                    TripState.get().active, store.places().size(),
-                    last != null);
-            TextView cta = primaryButton(c, act
-                    == GuideLogic.VIEW_TRIP
-                    ? "Go to your trip"
-                    : GuideLogic.nextLabel(act,
-                            last != null ? last.name : null));
-            cta.setOnClickListener(v -> {
-                haptic(v);
-                if (act == GuideLogic.VIEW_TRIP) showTab(1);
-                else if (act == GuideLogic.START_LAST_PLACE
-                        && last != null) startTrip(last);
-                else if (act == GuideLogic.ADD_FIRST_PLACE) {
-                    showAddPlace();
-                } else {
-                    toast("Pick a place above to start your trip.");
-                }
-            });
+            LinearLayout c = card(body);
+            c.addView(label("No saved routes yet \u2014 save one "
+                    + "from the Trip tab during a trip.", 14, false,
+                    cInkSoft));
             return;
         }
         for (Store.SavedRoute r : routes) {
-            LinearLayout c = card(page);
-            c.addView(label(r.name, 17, true, cInk));
+            LinearLayout c = card(body);
+            c.addView(label(r.name, 16, true, cInk));
             TextView sub = label("To " + r.placeName
                     + (r.distanceM > 0 ? " \u00B7 "
                             + Geo.formatDistance(r.distanceM)
@@ -1027,10 +1139,13 @@ public class MainActivity extends Activity {
                     + " \u00B7 saved "
                     + Friendly.formatWhen(r.savedAt),
                     13, false, cInkSoft);
-            sub.setPadding(0, dp(3), 0, 0);
+            sub.setPadding(0, dp(2), 0, 0);
             c.addView(sub);
-            TextView start = primaryButton(c,
-                    "Start trip to " + r.placeName);
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            TextView start = smallButton(row, "Start trip");
+            start.setBackground(rounded(cAccent, 14));
+            start.setTextColor(android.graphics.Color.WHITE);
             start.setOnClickListener(v -> {
                 haptic(v);
                 Store.Place place = store.placeById(r.placeId);
@@ -1038,8 +1153,6 @@ public class MainActivity extends Activity {
                     toast("That place was deleted. Save it again "
                             + "to use this route.");
                 } else {
-                    // Restore geometry into the route cache so
-                    // the trip map uses it offline right away.
                     try {
                         getSharedPreferences("wake_route",
                                 Context.MODE_PRIVATE).edit()
@@ -1050,9 +1163,7 @@ public class MainActivity extends Activity {
                     startTrip(place);
                 }
             });
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            TextView steps = smallButton(row, "View steps");
+            TextView steps = smallButton(row, "Steps");
             steps.setOnClickListener(v -> {
                 haptic(v);
                 showSavedRouteSteps(r);
@@ -1067,7 +1178,7 @@ public class MainActivity extends Activity {
             LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT);
-            rlp.topMargin = dp(10);
+            rlp.topMargin = dp(8);
             c.addView(row, rlp);
         }
     }
@@ -1133,14 +1244,7 @@ public class MainActivity extends Activity {
         List<Store.Place> places = store.places();
         if (places.isEmpty()) {
             LinearLayout c = card(placesHost);
-            c.addView(label("No places yet", 17, true, cInk));
-            TextView s = label("Add your school, home, or office. "
-                    + "You only save each stop once, then starting "
-                    + "a trip is one tap. You can add it from where "
-                    + "you are now, drop a pin on the map, or "
-                    + "search by name.", 14, false, cInkSoft);
-            s.setPadding(0, dp(4), 0, 0);
-            c.addView(s);
+            c.addView(label("No places yet", 16, true, cInk));
             TextView cta = primaryButton(c, "Add your first place");
             cta.setOnClickListener(v -> {
                 haptic(v);
@@ -1155,10 +1259,9 @@ public class MainActivity extends Activity {
             row.setGravity(Gravity.CENTER_VERTICAL);
             LinearLayout texts = new LinearLayout(this);
             texts.setOrientation(LinearLayout.VERTICAL);
-            texts.addView(label(p.name, 18, true, cInk));
+            texts.addView(label(p.name, 17, true, cInk));
             texts.addView(label("Wake within "
-                    + Geo.formatDistance(p.radiusM) + "  \u00B7  "
-                    + String.format(Locale.US, "%.5f, %.5f", p.lat, p.lon),
+                    + Geo.formatDistance(p.radiusM),
                     13, false, cInkSoft));
             row.addView(texts, new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -1169,27 +1272,34 @@ public class MainActivity extends Activity {
             c.addView(row);
             boolean running = TripState.get().active
                     && TripState.get().placeId == p.id;
-            TextView start = primaryButton(c, running
-                    ? "Trip running \u2014 view" : "Start trip to " + p.name);
-            if (running) start.setBackground(rounded(cGood, 16));
+            LinearLayout actRow = new LinearLayout(this);
+            actRow.setOrientation(LinearLayout.HORIZONTAL);
+            TextView start = smallButton(actRow, running
+                    ? "Trip running \u2014 view" : "Start trip");
+            start.setBackground(rounded(running ? cGood : cAccent, 14));
+            start.setTextColor(android.graphics.Color.WHITE);
             start.setOnClickListener(v -> {
                 if (running) showTab(1);
                 else startTrip(p);
             });
-            TextView offline = softButton(c, "Download offline map");
+            TextView offline = smallButton(actRow, "Offline map");
             offline.setOnClickListener(v ->
                     confirmOfflineDownload(p.id, p.name, p.lat, p.lon));
+            LinearLayout.LayoutParams arp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            arp.topMargin = dp(8);
+            c.addView(actRow, arp);
             bg.execute(() -> {
                 OfflineMaps.Coverage cov =
                         offlineMaps.coverage(p.id, p.lat, p.lon);
                 runOnUiThread(() -> {
                     if (cov.complete()) {
-                        offline.setText("Offline map downloaded \u00B7 "
-                                + OfflineTiles.formatBytes(cov.presentBytes));
+                        offline.setText("Offline map \u2713");
                     } else if (cov.presentTiles > 0) {
-                        offline.setText("Offline map partial ("
-                                + cov.presentTiles + "/" + cov.totalTiles
-                                + ") \u00B7 tap to finish");
+                        offline.setText("Offline map "
+                                + cov.presentTiles + "/"
+                                + cov.totalTiles);
                     }
                 });
             });
@@ -1889,11 +1999,8 @@ public class MainActivity extends Activity {
     /** Settings card: storage total, per-place size + delete. */
     private void offlineCard(LinearLayout page) {
         LinearLayout c = card(page);
-        c.addView(label("Offline maps", 17, true, cInk));
-        TextView sub = label("Download map tiles around a place "
-                + "before you ride, and the trip map works fully "
-                + "offline there. " + OfflineTiles.coverageSummary(),
-                14, false, cInkSoft);
+        TextView sub = label(OfflineTiles.coverageSummary(),
+                13, false, cInkSoft);
         sub.setPadding(0, dp(3), 0, dp(6));
         c.addView(sub);
         TextView total = label("Checking storage\u2026", 15, true, cInk);
@@ -2004,27 +2111,27 @@ public class MainActivity extends Activity {
 
     private void buildTrip(LinearLayout page) {
         header(page, "Trip", TripState.get().active
-                ? "Your trip is running. You can lock your phone."
-                : "No trip yet. Start one below before you ride.");
+                ? "Trip running \u2014 you can lock your phone."
+                : null);
         LinearLayout c = card(page);
         mascot = new MiniMascotView(this);
         c.addView(mascot, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(110)));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(56)));
         tripStatus = label("", 16, false, cInk);
         tripStatus.setGravity(Gravity.CENTER);
-        tripStatus.setPadding(dp(8), dp(6), dp(8), dp(4));
+        tripStatus.setPadding(dp(8), dp(2), dp(8), dp(2));
         c.addView(tripStatus);
         // Live stats: distance / speed / ETA ("--" when unknown)
         LinearLayout stats = new LinearLayout(this);
         stats.setOrientation(LinearLayout.HORIZONTAL);
-        stats.setPadding(0, dp(8), 0, 0);
+        stats.setPadding(0, dp(4), 0, 0);
         tripDistVal = statColumn(stats, "Distance");
         tripSpeedVal = statColumn(stats, "Speed");
         tripEtaVal = statColumn(stats, "ETA");
         c.addView(stats);
         // "Getting close" progress, start distance -> wake radius
         tripProgressLabel = label("Getting close", 13, true, cInkSoft);
-        tripProgressLabel.setPadding(dp(2), dp(14), 0, dp(4));
+        tripProgressLabel.setPadding(dp(2), dp(8), 0, dp(3));
         c.addView(tripProgressLabel);
         tripProgress = new ProgressBar(this, null,
                 android.R.attr.progressBarStyleHorizontal);
@@ -2042,23 +2149,20 @@ public class MainActivity extends Activity {
 
         TripState st = TripState.get();
         if (st.active) {
-            TextView floatBtn = softButton(page,
-                    "Floating window (picture-in-picture)");
+            LinearLayout actRow = new LinearLayout(this);
+            actRow.setOrientation(LinearLayout.HORIZONTAL);
+            TextView floatBtn = smallButton(actRow, "Floating window");
             floatBtn.setOnClickListener(v -> enterPip(true));
-            TextView floatHint = label("Shrink Wake into a small "
-                    + "floating map over other apps, like Google "
-                    + "Maps. It also happens by itself when you "
-                    + "leave the app during a trip. Tap the floating "
-                    + "window to come back. Works offline with "
-                    + "your downloaded maps and cached route.",
-                    13, false, cInkSoft);
-            floatHint.setPadding(dp(4), dp(8), dp(4), 0);
-            page.addView(floatHint);
-            TextView saveRoute = softButton(page, "Save this route");
+            TextView saveRoute = smallButton(actRow, "Save this route");
             saveRoute.setOnClickListener(v -> {
                 haptic(v);
                 saveCurrentRoute();
             });
+            LinearLayout.LayoutParams arp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            arp.topMargin = dp(8);
+            page.addView(actRow, arp);
             TextView cancel = softButton(page, "Cancel trip");
             cancel.setTextColor(cError);
             cancel.setOnClickListener(v -> new AlertDialog.Builder(this)
@@ -2071,12 +2175,6 @@ public class MainActivity extends Activity {
                     })
                     .setNegativeButton("Keep trip", null)
                     .show());
-            TextView hint = label("You can lock your phone or use other "
-                    + "apps. The trip keeps running and the wake screen "
-                    + "appears over your lock screen.",
-                    13, false, cInkSoft);
-            hint.setPadding(dp(4), dp(14), dp(4), 0);
-            page.addView(hint);
         } else {
             Store.Place last = store.lastPlace();
             int act = GuideLogic.nextAction(false,
@@ -2100,12 +2198,6 @@ public class MainActivity extends Activity {
                     haptic(v);
                     showTab(0);
                 });
-                TextView note = label("One tap starts a trip to "
-                        + "your last place. Then lock your phone "
-                        + "and sleep \u2014 Wake will wake you "
-                        + "near your stop.", 13, false, cInkSoft);
-                note.setPadding(dp(4), dp(10), dp(4), 0);
-                page.addView(note);
             }
         }
         readinessCard(page);
@@ -2199,15 +2291,15 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams nbLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        nbLp.topMargin = dp(12);
+        nbLp.topMargin = dp(8);
         page.addView(tripNavBanner, nbLp);
 
         FrameLayout frame = new FrameLayout(this);
         frame.setBackground(rounded(cSurface, 18));
         frame.setClipToOutline(true);
         LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(270));
-        flp.topMargin = dp(12);
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(215));
+        flp.topMargin = dp(8);
         page.addView(frame, flp);
 
         tripMap = new MapView(this, dark);
@@ -2273,11 +2365,9 @@ public class MainActivity extends Activity {
         frame.addView(tripBar, tbLp);
         paintNavBars();
 
-        tripMapHint = label("Tap the map to enlarge. Finding a "
-                + "road route to your stop\u2026 Drag or pinch to "
-                + "explore \u2014 Recenter brings both of you back.",
-                13, false, cInkSoft);
-        tripMapHint.setPadding(dp(4), dp(8), dp(4), 0);
+        tripMapHint = label("Tap map to enlarge.",
+                12, false, cInkSoft);
+        tripMapHint.setPadding(dp(4), dp(5), dp(4), 0);
         page.addView(tripMapHint);
         paintRouteLabels();
 
@@ -2540,16 +2630,9 @@ public class MainActivity extends Activity {
             String road = Geo.formatDistance(roadDistanceM)
                     + " by road";
             if (tripMapHint != null) {
-                tripMapHint.setText("Tap the map to enlarge. The "
-                        + "violet line follows the road to your stop; "
-                        + "a faint dotted grey line only connects you "
-                        + "to the road. (" + road + ", "
-                        + (routeCached ? "cached road route"
-                                : "route by OSRM")
-                        + "). " + TripLogic.rideModeNote(
-                                store.rideMode())
-                        + " Drag or pinch to explore \u2014 "
-                        + "Recenter brings both of you back.");
+                tripMapHint.setText("Road route \u00B7 " + road
+                        + (routeCached ? " (cached)" : "")
+                        + " \u00B7 tap map to enlarge.");
             }
             showRouteLabel((routeCached
                     ? "Cached road route \u00B7 "
@@ -2559,11 +2642,8 @@ public class MainActivity extends Activity {
             // reports again once it knows road vs offline.
         } else {
             if (tripMapHint != null) {
-                tripMapHint.setText("Tap the map to enlarge. No road "
-                        + "route right now, so the faint dotted grey line "
-                        + "is a straight guide (offline) pointing at "
-                        + "your stop. Drag or pinch to explore "
-                        + "\u2014 Recenter brings both of you back.");
+                tripMapHint.setText("Straight guide (offline) "
+                        + "\u00B7 tap map to enlarge.");
             }
             showRouteLabel("Straight guide (offline)");
         }
@@ -3368,24 +3448,14 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------------ history
 
     private void buildHistory(LinearLayout page) {
-        header(page, "History",
-                "Your past trips, and how close you were when "
-                + "woken.");
+        header(page, "History", null);
         historyHost = new LinearLayout(this);
         historyHost.setOrientation(LinearLayout.VERTICAL);
         page.addView(historyHost);
         List<Store.TripRecord> list = store.history();
         if (list.isEmpty()) {
             LinearLayout c = card(historyHost);
-            c.addView(label("No trips yet", 17, true, cInk));
-            TextView s = label("Finished trips will appear here: "
-                    + "where you went, when Wake woke you, and how "
-                    + "close you were to your stop. Nothing to do "
-                    + "here yet \u2014 take your first trip and "
-                    + "this fills in by itself.",
-                    14, false, cInkSoft);
-            s.setPadding(0, dp(4), 0, 0);
-            c.addView(s);
+            c.addView(label("No trips yet", 16, true, cInk));
             Store.Place last = store.lastPlace();
             int act = GuideLogic.nextAction(
                     TripState.get().active, store.places().size(),
@@ -3428,19 +3498,13 @@ public class MainActivity extends Activity {
         statsCard.addView(statsRow);
         TextView saved = label("Estimated distance saved: "
                 + Geo.formatDistance(savedM), 16, true, cInk);
-        saved.setPadding(dp(2), dp(12), 0, 0);
+        saved.setPadding(dp(2), dp(8), 0, 0);
         statsCard.addView(saved);
-        TextView savedNote = label("Estimate: each wake-up counts as "
-                + "avoiding riding one wake-radius past your stop "
-                + "and coming back (2 \u00D7 radius). Your real "
-                + "saving depends on the route.", 13, false, cInkSoft);
-        savedNote.setPadding(dp(2), dp(3), 0, 0);
-        statsCard.addView(savedNote);
         SimpleDateFormat fmt = new SimpleDateFormat(
                 "MMM d, yyyy \u00B7 h:mm a", Locale.US);
         for (Store.TripRecord r : list) {
             LinearLayout c = card(historyHost);
-            c.addView(label(r.placeName, 17, true, cInk));
+            c.addView(label(r.placeName, 16, true, cInk));
             boolean isMissed = "missed".equals(r.type);
             String detail = fmt.format(new Date(r.wokeAt)) + " \u00B7 "
                     + (isMissed
@@ -3540,79 +3604,14 @@ public class MainActivity extends Activity {
         return sb.toString();
     }
 
-    /** Help, first in Settings: guide, alarm, offline,
-     *  permissions, and vibration / sound fixes. */
-    private void helpCard(LinearLayout page) {
-        LinearLayout c = card(page);
-        c.addView(label("Help", 17, true, cInk));
-        TextView sub = label(GuideLogic.OFFLINE_LINE
-                + " Start with the short guide, or pick a topic.",
-                14, false, cInkSoft);
-        sub.setPadding(0, dp(3), 0, 0);
-        c.addView(sub);
-        TextView guide = softButton(c, "How Wake works (guide)");
-        guide.setOnClickListener(v -> {
-            haptic(v);
-            showGuide(false);
-        });
-        TextView alarm = softButton(c, "How the alarm works");
-        alarm.setOnClickListener(v -> {
-            haptic(v);
-            showHelpTopic("How the alarm works",
-                    GuideLogic.HELP_ALARM);
-        });
-        TextView offline = softButton(c, "Using Wake offline");
-        offline.setOnClickListener(v -> {
-            haptic(v);
-            showHelpTopic("Using Wake offline",
-                    GuideLogic.HELP_OFFLINE);
-        });
-        TextView perms = softButton(c,
-                "Permissions, in plain words");
-        perms.setOnClickListener(v -> {
-            haptic(v);
-            showHelpTopic("Permissions, in plain words",
-                    GuideLogic.HELP_PERMISSIONS);
-        });
-        TextView vib = softButton(c,
-                "Vibration or sound not working?");
-        vib.setOnClickListener(v -> {
-            haptic(v);
-            showHelpTopic("Vibration or sound not working?",
-                    GuideLogic.HELP_VIBRATION);
-        });
-        TextView test = softButton(c, "Test vibration");
-        test.setOnClickListener(v -> {
-            haptic(v);
-            boolean started = AlertVibration.test(this);
-            toast(started
-                    ? "Vibrating now \u2014 if you feel nothing, "
-                            + "check Alarm vibration in phone "
-                            + "Settings \u2192 Sound & vibration."
-                    : "This phone reports no vibration motor.");
-        });
-        TextView openSound = softButton(c,
-                "Open Sound & vibration settings");
-        openSound.setOnClickListener(v -> openSoundSettings());
-    }
-
     // ------------------------------------------------------------ settings
 
     private void buildSettings(LinearLayout page) {
-        header(page, "Settings",
-                "Wake alert first, then trip, map, offline maps, "
-                + "and appearance. Help is right below.");
-        helpCard(page);
-        sectionTitle(page, "Wake alert",
-                "How Wake wakes you at your stop.");
+        headerWithHelp(page, "Settings");
+        LinearLayout alertBody = expandable(page, "Wake alert", true);
 
         // Wake alert type: Vibration / Sound / Both
-        LinearLayout alertCard = card(page);
-        alertCard.addView(label("Wake alert", 17, true, cInk));
-        TextView alertSub = label("How Wake by CJVFX wakes you at your stop.",
-                14, false, cInkSoft);
-        alertSub.setPadding(0, dp(3), 0, dp(10));
-        alertCard.addView(alertSub);
+        LinearLayout alertCard = card(alertBody);
         LinearLayout seg = new LinearLayout(this);
         seg.setOrientation(LinearLayout.HORIZONTAL);
         seg.setBackground(rounded(dark ? 0xFF2C2C2E : 0xFFEFEFF0, 12));
@@ -3667,25 +3666,8 @@ public class MainActivity extends Activity {
                     .setNegativeButton("OK", null)
                     .show();
         });
-        TextView vibDiag = label(vibrationDiagnostics(), 13, false,
-                cInkSoft);
-        vibDiag.setPadding(0, dp(10), 0, 0);
-        alertCard.addView(vibDiag);
-        TextView vibGuide = label(
-                "Vibration not felt? Open phone Settings \u2192 "
-                + "Sound & vibration \u2192 Vibration intensity and "
-                + "make sure Ring and Alarm vibration are turned up, "
-                + "with Ring vibration ON. Wake works offline; this "
-                + "is a phone setting, not an internet thing.",
-                13, false, cInkSoft);
-        vibGuide.setPadding(0, dp(8), 0, 0);
-        alertCard.addView(vibGuide);
-        TextView openSound = softButton(alertCard,
-                "Open Sound & vibration settings");
-        openSound.setOnClickListener(v -> openSoundSettings());
-
         // Tone + volume (used when sound is on)
-        LinearLayout toneCard = card(page);
+        LinearLayout toneCard = card(alertBody);
         toneCard.addView(label("Alarm sound", 17, true, cInk));
         LinearLayout toneRow = new LinearLayout(this);
         toneRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -3732,13 +3714,10 @@ public class MainActivity extends Activity {
             @Override public void onStopTrackingTouch(SeekBar s) {}
         });
         toneCard.addView(vol);
-        TextView volNote = label("The alarm starts gentle and grows "
-                + "louder over a few seconds.", 13, false, cInkSoft);
-        toneCard.addView(volNote);
 
         // Custom wake sound from the phone (SAF, permission kept)
         TextView customTitle = label("Your own wake sound", 15, true, cInk);
-        customTitle.setPadding(0, dp(16), 0, 0);
+        customTitle.setPadding(0, dp(10), 0, 0);
         toneCard.addView(customTitle);
         boolean hasCustom = !store.customSoundUri().isEmpty();
         TextView customName = label(hasCustom
@@ -3763,19 +3742,11 @@ public class MainActivity extends Activity {
                 toast("Back to the built-in chime.");
                 showTab(3);
             });
-            TextView customNote = label("If the file is deleted or "
-                    + "moved, Wake by CJVFX falls back to the chime "
-                    + "so you are never left silent.",
-                    13, false, cInkSoft);
-            customNote.setPadding(0, dp(8), 0, 0);
-            toneCard.addView(customNote);
         }
 
-        sectionTitle(page, "Trip",
-                "Early warning, wake distance, ride mode, "
-                + "auto-start, and voice.");
+        LinearLayout tripBody = expandable(page, "Trip", false);
         // Early warning + default radius
-        LinearLayout tripCard = card(page);
+        LinearLayout tripCard = card(tripBody);
         LinearLayout ewRow = new LinearLayout(this);
         ewRow.setOrientation(LinearLayout.HORIZONTAL);
         ewRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -3814,7 +3785,7 @@ public class MainActivity extends Activity {
         tripCard.addView(dr);
 
         // Ride mode: General / Jeepney / Bus (honest approximation)
-        LinearLayout rideCard = card(page);
+        LinearLayout rideCard = card(tripBody);
         rideCard.addView(label("Ride mode", 17, true, cInk));
         TextView rideNote = label("", 14, false, cInkSoft);
         rideNote.setPadding(0, dp(3), 0, dp(10));
@@ -3851,21 +3822,15 @@ public class MainActivity extends Activity {
         paintRide.run();
 
         // Auto-start: opt-in watch + Quick Settings tile
-        LinearLayout autoCard = card(page);
+        LinearLayout autoCard = card(tripBody);
         LinearLayout autoRow = new LinearLayout(this);
         autoRow.setOrientation(LinearLayout.HORIZONTAL);
         autoRow.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout autoTexts = new LinearLayout(this);
         autoTexts.setOrientation(LinearLayout.VERTICAL);
         autoTexts.addView(label("Auto-start trip", 17, true, cInk));
-        autoTexts.addView(label("Off by default. When on, a visible "
-                + "watch checks your speed about every 30 seconds. "
-                + "If you seem to be riding (over 15 km/h for about "
-                + "a minute), it starts a trip to your last place "
-                + "and notifies you, with a Cancel button. It uses "
-                + "extra battery and can be fooled by GPS in "
-                + "tunnels or heavy traffic \u2014 check the "
-                + "notification when it fires.", 14, false, cInkSoft));
+        autoTexts.addView(label("Off by default. Explained in Help.",
+                13, false, cInkSoft));
         autoRow.addView(autoTexts, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         Switch autoSwitch = new Switch(this);
@@ -3882,27 +3847,17 @@ public class MainActivity extends Activity {
         TextView tileBtn = softButton(autoCard,
                 "Add Quick Settings tile");
         tileBtn.setOnClickListener(v -> requestTile());
-        TextView tileNote = label("The \u201CWake trip\u201D tile "
-                + "starts a trip to your last place in one tap, "
-                + "without the watch or its battery cost.",
-                13, false, cInkSoft);
-        tileNote.setPadding(0, dp(8), 0, 0);
-        autoCard.addView(tileNote);
 
         // Voice guidance toggle (default off)
-        LinearLayout voiceCard = card(page);
+        LinearLayout voiceCard = card(tripBody);
         LinearLayout voiceRow = new LinearLayout(this);
         voiceRow.setOrientation(LinearLayout.HORIZONTAL);
         voiceRow.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout voiceTexts = new LinearLayout(this);
         voiceTexts.setOrientation(LinearLayout.VERTICAL);
         voiceTexts.addView(label("Voice guidance", 17, true, cInk));
-        voiceTexts.addView(label("Speak turns at about 300 m and "
-                + "50 m during a trip (English). Off by default. "
-                + "It follows your wake alert above: with "
-                + "\u201CVibration only\u201D it stays silent. "
-                + "Driving-route guide \u2014 jeep/bus may take "
-                + "a slightly different road.", 14, false, cInkSoft));
+        voiceTexts.addView(label("Speak turns. Off by default.",
+                13, false, cInkSoft));
         voiceRow.addView(voiceTexts, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         Switch voiceSwitch = new Switch(this);
@@ -3915,20 +3870,10 @@ public class MainActivity extends Activity {
         voiceRow.addView(voiceSwitch);
         voiceCard.addView(voiceRow);
 
-        sectionTitle(page, "Map",
-                "Map view and how often GPS updates.");
+        LinearLayout mapBody = expandable(page, "Map", false);
         // Map view: Navigation (tilt) / Flat / North-up
-        LinearLayout mapCard = card(page);
+        LinearLayout mapCard = card(mapBody);
         mapCard.addView(label("Map view", 17, true, cInk));
-        TextView mapSub = label("Navigation is the tilted "
-                + "heading-up view like Google Maps, arrow puck "
-                + "and road ahead, in the floating window and "
-                + "full-screen map. Flat is heading-up without "
-                + "the tilt. North-up keeps north at the top "
-                + "and frames you and your stop together.",
-                14, false, cInkSoft);
-        mapSub.setPadding(0, dp(3), 0, dp(10));
-        mapCard.addView(mapSub);
         LinearLayout mapSeg = new LinearLayout(this);
         mapSeg.setOrientation(LinearLayout.HORIZONTAL);
         mapSeg.setBackground(rounded(dark ? 0xFF2C2C2E
@@ -3972,7 +3917,7 @@ public class MainActivity extends Activity {
         mapCard.addView(mapSeg);
 
         // GPS update interval (Auto adaptive or fixed seconds)
-        LinearLayout gpsCard = card(page);
+        LinearLayout gpsCard = card(mapBody);
         gpsCard.addView(label("GPS update interval", 17, true, cInk));
         TextView gpsNote = label("", 14, false, cInkSoft);
         gpsNote.setPadding(0, dp(3), 0, dp(6));
@@ -4003,10 +3948,7 @@ public class MainActivity extends Activity {
                 if (gpsChoices[i] == store.gpsIntervalSec()) sel = i;
             }
             paintSegment(gpsBtns, sel);
-            gpsNote.setText(gpsNotes[sel]
-                    + " Works offline from the cached route. "
-                    + "Near your stop the app always checks "
-                    + "often, so you never sleep through it.");
+            gpsNote.setText(gpsNotes[sel]);
         };
         for (int i = 0; i < gpsChoices.length; i++) {
             final int sec = gpsChoices[i];
@@ -4024,14 +3966,11 @@ public class MainActivity extends Activity {
         gpsCard.addView(gpsSeg);
         paintGps.run();
 
-        sectionTitle(page, "Offline maps",
-                "Download maps before a ride with no signal. "
-                + GuideLogic.OFFLINE_LINE);
-        offlineCard(page);
+        offlineCard(expandable(page, "Offline maps", false));
 
-        sectionTitle(page, "Appearance and readiness", null);
+        LinearLayout lookBody = expandable(page, "Appearance", false);
         // Theme
-        LinearLayout themeCard = card(page);
+        LinearLayout themeCard = card(lookBody);
         themeCard.addView(label("Appearance", 17, true, cInk));
         LinearLayout themeSeg = new LinearLayout(this);
         themeSeg.setOrientation(LinearLayout.HORIZONTAL);
@@ -4133,10 +4072,7 @@ public class MainActivity extends Activity {
 
         readinessCard(page);
 
-        sectionTitle(page, "About", null);
-        // About
-        LinearLayout about = card(page);
-        about.addView(label("About", 17, true, cInk));
+        LinearLayout about = card(expandable(page, "About", false));
         TextView aboutText = label(
                 "Wake by CJVFX v" + appVersionName()
                 + "\nWake up at your stop.\n\n"
@@ -4159,8 +4095,8 @@ public class MainActivity extends Activity {
                 14, false, cInkSoft);
         aboutText.setPadding(0, dp(6), 0, 0);
         about.addView(aboutText);
-        TextView guide = softButton(about, "Help and guide");
-        guide.setOnClickListener(v -> showGuide(false));
+        TextView guide = softButton(about, "Help");
+        guide.setOnClickListener(v -> showHelpMenu());
         TextView checkUpdates = softButton(about, "Check for updates");
         checkUpdates.setOnClickListener(v -> checkForUpdates());
         TextView whatsNew = softButton(about, "What's new");
