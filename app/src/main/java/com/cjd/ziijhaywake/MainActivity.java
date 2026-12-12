@@ -220,14 +220,65 @@ public class MainActivity extends Activity {
         }
     }
 
+
+    /** Dialog body scroll capped at 60% of the screen height,
+     *  so a long Help / guide / what's-new text scrolls inside
+     *  the dialog while the title and buttons stay pinned and
+     *  visible on every phone size. */
+    private ScrollView dialogScroll() {
+        return new ScrollView(this) {
+            @Override protected void onMeasure(int w, int h) {
+                int max = (int) (getResources()
+                        .getDisplayMetrics().heightPixels * 0.60f);
+                super.onMeasure(w, View.MeasureSpec
+                        .makeMeasureSpec(max,
+                                View.MeasureSpec.AT_MOST));
+            }
+        };
+    }
+
+    /** Long dialog text in the capped scroll above. */
+    private ScrollView dialogBody(String message) {
+        ScrollView scroll = dialogScroll();
+        TextView body = label(message, 15, false, cInk);
+        body.setLineSpacing(0, 1.15f);
+        body.setPadding(dp(22), dp(12), dp(22), dp(12));
+        scroll.addView(body);
+        return scroll;
+    }
+
+    /** A form box in the capped scroll, so its fields
+     *  scroll on small screens and the buttons stay pinned. */
+    private ScrollView wrapDialogBox(LinearLayout box) {
+        ScrollView scroll = dialogScroll();
+        scroll.addView(box);
+        return scroll;
+    }
+
+    /** Every dialog: cancelable (Back dismisses) and tapping
+     *  outside dismisses too, so nobody is ever trapped.
+     *  touchOutside=false is only for the download-progress
+     *  dialogs, where a stray tap must not cancel a download
+     *  (Back still cancels it, via their OnCancelListener). */
+    private AlertDialog showDialog(AlertDialog.Builder b) {
+        return showDialog(b, true);
+    }
+
+    private AlertDialog showDialog(AlertDialog.Builder b,
+                                   boolean touchOutside) {
+        AlertDialog d = b.setCancelable(true).show();
+        d.setCanceledOnTouchOutside(touchOutside);
+        return d;
+    }
+
     private void showUpdateDialog(final Catalogue.Entry entry) {
-        new AlertDialog.Builder(this)
+        showDialog(new AlertDialog.Builder(this)
                 .setTitle("Update found \u2014 Wake by CJVFX "
                         + entry.versionName)
-                .setMessage(entry.whatsNew == null
+                .setView(dialogBody(entry.whatsNew == null
                         || entry.whatsNew.isEmpty()
                         ? "A newer Wake by CJVFX is ready."
-                        : entry.whatsNew)
+                        : entry.whatsNew))
                 .setPositiveButton("Update now", (d, w) -> {
                     toast("Downloading\u2026");
                     UpdateChecker.downloadAndInstall(this, entry,
@@ -236,7 +287,7 @@ public class MainActivity extends Activity {
                 .setNegativeButton("Later", null)
                 .setNeutralButton("Skip this version", (d, w) ->
                         UpdateChecker.skip(this, entry.versionCode))
-                .show();
+                );
     }
 
     private void checkForUpdates() {
@@ -651,21 +702,22 @@ public class MainActivity extends Activity {
     }
 
     private static final String WHATS_NEW =
-            "Back now stays inside Wake.\n\n"
-            + "\u2022 From Trip, History or Settings, Back returns "
-            + "to Places instead of leaving the app\n"
-            + "\u2022 The full-screen map and dialogs close with "
-            + "Back first \u2014 a running trip is never "
-            + "cancelled by Back\n"
-            + "\u2022 On Places, press Back twice to leave\n\n"
+            "Report a problem, right inside Wake: Settings "
+            + "\u2192 About \u2192 Report a problem. Write "
+            + "what happened, attach a screenshot if you like, "
+            + "and your own email app opens with the app and "
+            + "device details filled in \u2014 you review it "
+            + "and only you press Send. No account, no server. "
+            + "Offline is fine: drafts are saved on your "
+            + "phone.\n\n"
             + "Works offline \u2014 online just makes it better.";
 
     private void showWhatsNew() {
-        new AlertDialog.Builder(this)
+        showDialog(new AlertDialog.Builder(this)
                 .setTitle("What's new in Wake v" + appVersionName())
-                .setMessage(WHATS_NEW)
+                .setView(dialogBody(WHATS_NEW))
                 .setPositiveButton("Nice", null)
-                .show();
+                );
     }
 
     private void copyCrashReport() {
@@ -686,16 +738,16 @@ public class MainActivity extends Activity {
         if (store.crashUnseen()
                 && !store.lastCrashReport().isEmpty()) {
             store.markCrashSeen();
-            new AlertDialog.Builder(this)
+            showDialog(new AlertDialog.Builder(this)
                     .setTitle("Wake crashed last time")
-                    .setMessage("Sorry about that. A crash report "
+                    .setView(dialogBody("Sorry about that. A crash report "
                             + "was saved on this phone only \u2014 "
                             + "nothing was sent anywhere. Copy it "
-                            + "if you want to report the problem.")
+                            + "if you want to report the problem."))
                     .setPositiveButton("Copy crash report",
                             (d, w) -> copyCrashReport())
                     .setNegativeButton("Dismiss", null)
-                    .show();
+                    );
             store.setLastSeenVersionCode(appVersionCode());
             return;
         }
@@ -727,7 +779,7 @@ public class MainActivity extends Activity {
                 15, false, cInkSoft);
         body.setPadding(0, dp(10), 0, 0);
         box.addView(body);
-        ScrollView scroll = new ScrollView(this);
+        ScrollView scroll = dialogScroll();
         scroll.addView(box);
         AlertDialog.Builder b = new AlertDialog.Builder(this)
                 .setView(scroll)
@@ -743,20 +795,20 @@ public class MainActivity extends Activity {
         } else {
             b.setPositiveButton("Close", null);
         }
-        b.show();
+        showDialog(b);
     }
 
     /** One Help topic in a scrollable dialog. */
     private void showHelpTopic(String title, String text) {
-        ScrollView scroll = new ScrollView(this);
+        ScrollView scroll = dialogScroll();
         TextView body = label(text, 15, false, cInk);
         body.setPadding(dp(22), dp(12), dp(22), dp(12));
         scroll.addView(body);
-        new AlertDialog.Builder(this)
+        showDialog(new AlertDialog.Builder(this)
                 .setTitle(title)
                 .setView(scroll)
                 .setPositiveButton("Close", null)
-                .show();
+                );
     }
 
     /** The one Help button: every instruction lives in here. */
@@ -771,7 +823,7 @@ public class MainActivity extends Activity {
                 "Trip screen and settings, explained",
                 "Test vibration",
                 "Open Sound & vibration settings"};
-        new AlertDialog.Builder(this)
+        showDialog(new AlertDialog.Builder(this)
                 .setTitle("Help")
                 .setItems(topics, (d, which) -> {
                     switch (which) {
@@ -861,7 +913,7 @@ public class MainActivity extends Activity {
                     }
                 })
                 .setNegativeButton("Close", null)
-                .show();
+                );
     }
 
     private boolean hasLocationPermission() {
@@ -939,7 +991,7 @@ public class MainActivity extends Activity {
                 if (permanent) {
                     // Denied for good: the system dialog will
                     // never show again, so offer the real route.
-                    new AlertDialog.Builder(this)
+                    showDialog(new AlertDialog.Builder(this)
                             .setTitle("Location is off for Wake")
                             .setMessage("Wake needs location to "
                                     + "tell when you reach your "
@@ -950,7 +1002,7 @@ public class MainActivity extends Activity {
                             .setPositiveButton("Open app settings",
                                     (d, w) -> openAppSettings())
                             .setNegativeButton("Not now", null)
-                            .show();
+                            );
                 } else {
                     toast("Location permission is needed so the app "
                             + "can tell when you reach your stop.");
@@ -1270,15 +1322,15 @@ public class MainActivity extends Activity {
             }
             sb.append("\n");
         }
-        ScrollView scroll = new ScrollView(this);
+        ScrollView scroll = dialogScroll();
         TextView body = label(sb.toString(), 15, false, cInk);
         body.setPadding(dp(22), dp(10), dp(22), dp(10));
         scroll.addView(body);
-        new AlertDialog.Builder(this)
+        showDialog(new AlertDialog.Builder(this)
                 .setTitle(r.name)
                 .setView(scroll)
                 .setPositiveButton("Close", null)
-                .show();
+                );
     }
 
     private void saveCurrentRoute() {
@@ -1390,14 +1442,14 @@ public class MainActivity extends Activity {
                 "Save my current location",
                 "Pin on the map",
                 "Search by place name"};
-        new AlertDialog.Builder(this)
+        showDialog(new AlertDialog.Builder(this)
                 .setTitle("Add a place")
                 .setItems(options, (d, which) -> {
                     if (which == 0) addFromCurrentLocation();
                     else if (which == 1) showMapPicker(null);
                     else showSearchPlace();
                 })
-                .show();
+                );
     }
 
     private void addFromCurrentLocation() {
@@ -1439,15 +1491,15 @@ public class MainActivity extends Activity {
         box.addView(input);
         box.addView(label("Search uses OpenStreetMap and needs "
                 + "internet once, while saving.", 13, false, cInkSoft));
-        new AlertDialog.Builder(this)
+        showDialog(new AlertDialog.Builder(this)
                 .setTitle("Search by place name")
-                .setView(box)
+                .setView(wrapDialogBox(box))
                 .setPositiveButton("Search", (d, w) -> {
                     String q = input.getText().toString().trim();
                     if (!q.isEmpty()) searchPlace(q);
                 })
                 .setNegativeButton("Cancel", null)
-                .show();
+                );
     }
 
     private void searchPlace(String query) {
@@ -1485,12 +1537,12 @@ public class MainActivity extends Activity {
                         lats[i] = o.optDouble("lat");
                         lons[i] = o.optDouble("lon");
                     }
-                    new AlertDialog.Builder(this)
+                    showDialog(new AlertDialog.Builder(this)
                             .setTitle("Choose the place")
                             .setItems(names, (d, which) ->
                                     showPlaceForm(null, lats[which],
                                             lons[which]))
-                            .show();
+                            );
                 });
             } catch (Exception e) {
                 runOnUiThread(() -> toast("Search failed \u2014 check "
@@ -1567,7 +1619,7 @@ public class MainActivity extends Activity {
         String[] options = {"Rename / change radius",
                 "Move pin on the map", "Download offline map",
                 "Delete place"};
-        new AlertDialog.Builder(this)
+        showDialog(new AlertDialog.Builder(this)
                 .setTitle(p.name)
                 .setItems(options, (d, which) -> {
                     if (which == 0) showPlaceForm(p, p.lat, p.lon);
@@ -1575,7 +1627,7 @@ public class MainActivity extends Activity {
                     else if (which == 2) {
                         confirmOfflineDownload(p.id, p.name, p.lat, p.lon);
                     }
-                    else new AlertDialog.Builder(this)
+                    else showDialog(new AlertDialog.Builder(this)
                             .setTitle("Delete " + p.name + "?")
                             .setMessage("Trips to this place will no "
                                     + "longer be available.")
@@ -1586,9 +1638,9 @@ public class MainActivity extends Activity {
                                 showTab(0);
                             })
                             .setNegativeButton("Cancel", null)
-                            .show();
+                            );
                 })
-                .show();
+                );
     }
 
     /** Name + radius form; existing==null creates a new place. */
@@ -1655,9 +1707,9 @@ public class MainActivity extends Activity {
                 + ". Your saved radius is never changed for you.",
                 13, false, cInkSoft));
 
-        new AlertDialog.Builder(this)
+        showDialog(new AlertDialog.Builder(this)
                 .setTitle(existing == null ? "Save place" : "Edit place")
-                .setView(box)
+                .setView(wrapDialogBox(box))
                 .setPositiveButton("Save", (d, w) -> {
                     String n = name.getText().toString().trim();
                     if (n.isEmpty()) n = "My stop";
@@ -1679,7 +1731,7 @@ public class MainActivity extends Activity {
                     showTab(0);
                 })
                 .setNegativeButton("Cancel", null)
-                .show();
+                );
     }
 
     // ------------------------------------------------------- offline maps
@@ -1718,9 +1770,9 @@ public class MainActivity extends Activity {
                     state = "Not downloaded yet.";
                 }
                 long est = OfflineTiles.estimateBytes(cov.missingTiles());
-                new AlertDialog.Builder(this)
+                showDialog(new AlertDialog.Builder(this)
                         .setTitle("Offline map: " + name)
-                        .setMessage(state + "\n\n"
+                        .setView(dialogBody(state + "\n\n"
                                 + OfflineTiles.coverageSummary()
                                 + "\nTiles: " + cov.totalTiles
                                 + " total, " + cov.missingTiles()
@@ -1731,13 +1783,13 @@ public class MainActivity extends Activity {
                                 + "\n\nDownloads slowly, one tile at "
                                 + "a time, to respect OpenStreetMap. "
                                 + "Wi-Fi is best. Map data \u00A9 "
-                                + "OpenStreetMap contributors.")
+                                + "OpenStreetMap contributors."))
                         .setPositiveButton(cov.complete()
                                 ? "Check for gaps" : "Download",
                                 (d, w) -> startOfflineDownload(
                                         placeId, name, lat, lon))
                         .setNegativeButton("Cancel", null)
-                        .show();
+                        );
             });
         });
     }
@@ -1758,13 +1810,12 @@ public class MainActivity extends Activity {
         blp.topMargin = dp(12);
         box.addView(bar, blp);
         boolean[] cancelled = {false};
-        AlertDialog dialog = new AlertDialog.Builder(this)
+        AlertDialog dialog = showDialog(new AlertDialog.Builder(this)
                 .setTitle("Downloading offline map")
                 .setView(box)
                 .setNegativeButton("Cancel download",
                         (d, w) -> cancelled[0] = true)
-                .setCancelable(false)
-                .show();
+                .setOnCancelListener(d -> cancelled[0] = true), false);
         bg.execute(() -> {
             OfflineMaps.Result r = offlineMaps.download(placeId, lat, lon,
                     new OfflineMaps.Progress() {
@@ -1803,7 +1854,7 @@ public class MainActivity extends Activity {
 
     private void confirmDeleteOffline(long placeId, String name,
                                       double lat, double lon) {
-        new AlertDialog.Builder(this)
+        showDialog(new AlertDialog.Builder(this)
                 .setTitle("Delete offline map?")
                 .setMessage("Remove downloaded tiles for " + name
                         + "? Tiles shared with other downloaded "
@@ -1819,7 +1870,7 @@ public class MainActivity extends Activity {
                     });
                 }))
                 .setNegativeButton("Cancel", null)
-                .show();
+                );
     }
 
     private void downloadAroundMe() {
@@ -1954,9 +2005,9 @@ public class MainActivity extends Activity {
                                 + "recommended. You can cancel "
                                 + "and resume anytime."
                         : "";
-                new AlertDialog.Builder(this)
+                showDialog(new AlertDialog.Builder(this)
                         .setTitle("Region map: " + r.name)
-                        .setMessage(state + "\n\n"
+                        .setView(dialogBody(state + "\n\n"
                                 + Regions.summary(r)
                                 + "\nTiles: " + cov.totalTiles
                                 + " total, " + cov.missingTiles()
@@ -1973,12 +2024,12 @@ public class MainActivity extends Activity {
                                 + "tile at a time, to respect "
                                 + "OpenStreetMap. Map data "
                                 + "\u00A9 OpenStreetMap "
-                                + "contributors.")
+                                + "contributors."))
                         .setPositiveButton(cov.complete()
                                 ? "Check for gaps" : "Download",
                                 (d, w) -> startRegionDownload(r))
                         .setNegativeButton("Cancel", null)
-                        .show();
+                        );
             });
         });
     }
@@ -1998,13 +2049,12 @@ public class MainActivity extends Activity {
         blp.topMargin = dp(12);
         box.addView(bar, blp);
         boolean[] cancelled = {false};
-        AlertDialog dialog = new AlertDialog.Builder(this)
+        AlertDialog dialog = showDialog(new AlertDialog.Builder(this)
                 .setTitle("Downloading " + r.name)
                 .setView(box)
                 .setNegativeButton("Cancel download",
                         (d, w) -> cancelled[0] = true)
-                .setCancelable(false)
-                .show();
+                .setOnCancelListener(d -> cancelled[0] = true), false);
         bg.execute(() -> {
             OfflineMaps.Result res = offlineMaps.downloadRegion(r,
                     new OfflineMaps.Progress() {
@@ -2044,7 +2094,7 @@ public class MainActivity extends Activity {
     }
 
     private void confirmDeleteRegion(Regions.Region r) {
-        new AlertDialog.Builder(this)
+        showDialog(new AlertDialog.Builder(this)
                 .setTitle("Delete region map?")
                 .setMessage("Remove downloaded tiles for "
                         + r.name + "? Tiles shared with other "
@@ -2061,7 +2111,7 @@ public class MainActivity extends Activity {
                             });
                         }))
                 .setNegativeButton("Cancel", null)
-                .show();
+                );
     }
 
     /** Settings card: storage total, per-place size + delete. */
@@ -2093,7 +2143,7 @@ public class MainActivity extends Activity {
         });
         TextView deleteAll = softButton(c, "Delete all offline maps");
         deleteAll.setTextColor(cError);
-        deleteAll.setOnClickListener(v -> new AlertDialog.Builder(this)
+        deleteAll.setOnClickListener(v -> showDialog(new AlertDialog.Builder(this)
                 .setTitle("Delete all offline maps?")
                 .setMessage("Every downloaded and cached map tile "
                         + "will be removed. Places and trips stay.")
@@ -2108,7 +2158,7 @@ public class MainActivity extends Activity {
                             });
                         }))
                 .setNegativeButton("Cancel", null)
-                .show());
+                ));
         bg.execute(() -> {
             long totalBytes = offlineMaps.totalBytes();
             int files = offlineMaps.totalTileFiles();
@@ -2233,7 +2283,7 @@ public class MainActivity extends Activity {
             page.addView(actRow, arp);
             TextView cancel = softButton(page, "Cancel trip");
             cancel.setTextColor(cError);
-            cancel.setOnClickListener(v -> new AlertDialog.Builder(this)
+            cancel.setOnClickListener(v -> showDialog(new AlertDialog.Builder(this)
                     .setTitle("Cancel this trip?")
                     .setMessage("You will not be woken at "
                             + st.placeName + ".")
@@ -2242,7 +2292,7 @@ public class MainActivity extends Activity {
                         showTab(0);
                     })
                     .setNegativeButton("Keep trip", null)
-                    .show());
+                    ));
         } else {
             Store.Place last = store.lastPlace();
             int act = GuideLogic.nextAction(false,
@@ -2896,7 +2946,7 @@ public class MainActivity extends Activity {
 
     private void confirmCancelTrip() {
         TripState st = TripState.get();
-        new AlertDialog.Builder(this)
+        showDialog(new AlertDialog.Builder(this)
                 .setTitle("Cancel this trip?")
                 .setMessage("You will not be woken at "
                         + st.placeName + ".")
@@ -2906,7 +2956,7 @@ public class MainActivity extends Activity {
                     showTab(0);
                 })
                 .setNegativeButton("Keep trip", null)
-                .show();
+                );
     }
 
     /**
@@ -3138,13 +3188,13 @@ public class MainActivity extends Activity {
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             box.addView(row);
         }
-        ScrollView scroll = new ScrollView(this);
+        ScrollView scroll = dialogScroll();
         scroll.addView(box);
-        new AlertDialog.Builder(this)
+        showDialog(new AlertDialog.Builder(this)
                 .setTitle("Turn by turn")
                 .setView(scroll)
                 .setPositiveButton("Close", null)
-                .show();
+                );
     }
 
     // Voice guidance: opt-in, English TTS, follows wake alert
@@ -3334,7 +3384,7 @@ public class MainActivity extends Activity {
             ok = enterPictureInPictureMode(pipParams());
         } catch (Exception ignored) {}
         if (!ok && manual) {
-            new AlertDialog.Builder(this)
+            showDialog(new AlertDialog.Builder(this)
                     .setTitle("Allow picture-in-picture")
                     .setMessage("Android blocked the floating "
                             + "window. In Settings, allow "
@@ -3348,7 +3398,7 @@ public class MainActivity extends Activity {
                         startActivity(i);
                     })
                     .setNegativeButton("Not now", null)
-                    .show();
+                    );
         }
     }
 
@@ -3597,14 +3647,14 @@ public class MainActivity extends Activity {
         }
         TextView clear = softButton(page, "Clear history");
         clear.setTextColor(cError);
-        clear.setOnClickListener(v -> new AlertDialog.Builder(this)
+        clear.setOnClickListener(v -> showDialog(new AlertDialog.Builder(this)
                 .setTitle("Clear history?")
                 .setPositiveButton("Clear", (d, w) -> {
                     store.clearHistory();
                     showTab(2);
                 })
                 .setNegativeButton("Cancel", null)
-                .show());
+                ));
     }
 
 
@@ -3713,10 +3763,10 @@ public class MainActivity extends Activity {
         TextView testVibration = softButton(alertCard, "Test vibration");
         testVibration.setOnClickListener(v -> {
             boolean started = AlertVibration.test(this);
-            new AlertDialog.Builder(this)
+            showDialog(new AlertDialog.Builder(this)
                     .setTitle(started ? "Vibrating now"
                             : "No vibration motor")
-                    .setMessage(started
+                    .setView(dialogBody(started
                             ? "This is the strongest wake-up vibration "
                             + "Wake can ask for \u2014 about 5 seconds, "
                             + "tried three ways (alarm, ringtone, plain).\n\n"
@@ -3732,11 +3782,11 @@ public class MainActivity extends Activity {
                             + "4. Do Not Disturb off, or allow alarms "
                             + "through it."
                             : "This phone reports no vibration motor, "
-                            + "so Wake can only wake you with sound.")
+                            + "so Wake can only wake you with sound."))
                     .setPositiveButton("Open Sound & vibration settings",
                             (d, w) -> openSoundSettings())
                     .setNegativeButton("OK", null)
-                    .show();
+                    );
         });
         // Tone + volume (used when sound is on)
         LinearLayout toneCard = card(alertBody);
@@ -4184,6 +4234,11 @@ public class MainActivity extends Activity {
             haptic(v);
             copyCrashReport();
         });
+        TextView reportBtn = softButton(about, "Report a problem");
+        reportBtn.setOnClickListener(v -> {
+            haptic(v);
+            FeedbackReport.show(this, "Wake by CJVFX");
+        });
     }
 
     private TextView smallButton(LinearLayout row, String text) {
@@ -4213,6 +4268,8 @@ public class MainActivity extends Activity {
     protected void onActivityResult(int requestCode, int resultCode,
                                     Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (FeedbackReport.handleActivityResult(
+                this, requestCode, resultCode, data)) return;
         if (requestCode != REQ_PICK_SOUND
                 || resultCode != RESULT_OK || data == null) return;
         Uri uri = data.getData();

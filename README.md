@@ -13,13 +13,25 @@ ever slept past their stop.
 
 ## Download
 
-**[Download Wake.apk](https://github.com/ceejvfx/ceejvfx-apps/releases/download/wake-v0.25/Wake.apk)** · v0.25 · Android 8.0+
+**[Download Wake.apk](https://github.com/ceejvfx/ceejvfx-apps/releases/download/wake-v0.27/Wake.apk)** · v0.27 · Android 8.0+
 
 Or get it free in the **CJ Hub** — the home of every CJVFX
 app: https://github.com/ceejvfx/ceejvfx-apps
 
 Lightweight, English, made for everyone — no root needed, works
 on low-end phones.
+
+## What's new in 0.27
+
+In-app **Report a problem** (Settings → About): write what happened, optionally attach a screenshot, and your own email app opens addressed to the developer with the app/version/device/Android details filled in — you review everything and only you press Send. No account, no server. Offline is fine: drafts auto-save and a queued copy stays on your phone until you clear it; Share works as a fallback.
+
+## What's new in 0.26
+
+Help, guide and what's-new dialogs scroll inside the dialog
+(capped at 60% of the screen) with the Close button always
+visible, so long text can no longer push it off-screen. Back
+or a tap outside closes dialogs; the Save place form scrolls
+on small screens too.
 
 ## What's new in 0.25
 
