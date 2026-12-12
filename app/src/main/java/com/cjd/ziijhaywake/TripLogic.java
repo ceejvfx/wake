@@ -45,39 +45,6 @@ public final class TripLogic {
         return Geo.formatEta(eta);
     }
 
-    // --- share trip (snapshot, not live tracking) ---
-
-    public static String shareText(String placeName, double distanceM,
-                                   double radiusM, double speedMps,
-                                   double userLat, double userLon,
-                                   String timeLabel) {
-        StringBuilder sb = new StringBuilder();
-        sb.append("Wake by CJVFX trip update");
-        if (timeLabel != null && !timeLabel.isEmpty()) {
-            sb.append(" (").append(timeLabel).append(")");
-        }
-        sb.append("\nHeading to: ").append(placeName);
-        if (distanceM >= 0) {
-            sb.append("\nDistance to stop: ")
-                    .append(Geo.formatDistance(distanceM));
-        }
-        sb.append("\nETA: ")
-                .append(formatEtaOrDash(distanceM, radiusM, speedMps));
-        sb.append("\nSpeed: ").append(formatSpeed(speedMps));
-        if (!Double.isNaN(userLat) && !Double.isNaN(userLon)) {
-            sb.append(String.format(Locale.US,
-                    "\nMy location now:\n"
-                    + "https://www.openstreetmap.org/?mlat=%.6f&mlon=%.6f"
-                    + "#map=16/%.6f/%.6f"
-                    + "\nhttps://maps.google.com/?q=%.6f,%.6f",
-                    userLat, userLon, userLat, userLon, userLat, userLon));
-        }
-        sb.append("\nThis is a one-time snapshot, not live tracking."
-                + " It will not update as I move; live sharing"
-                + " is not included yet.");
-        return sb.toString();
-    }
-
     // --- history stats estimate ---
 
     /**

@@ -143,23 +143,6 @@ public class TestWake {
                 TripLogic.formatEtaOrDash(400, 500, 10)
                         .equals("at your stop"));
 
-        // --- v0.5: share snapshot ---
-        String share = TripLogic.shareText("Home", 2500, 500, 10,
-                14.676, 121.0437, "6:30 PM");
-        check("share has destination", share.contains("Home"));
-        check("share has distance", share.contains("2.5 km"));
-        check("share has osm link",
-                share.contains("openstreetmap.org/?mlat=14.676000"));
-        check("share has google link",
-                share.contains("maps.google.com/?q=14.676000,121.043700"));
-        check("share honest snapshot",
-                share.contains("not live tracking"));
-        String shareNoFix = TripLogic.shareText("Home", -1, 500, -1,
-                Double.NaN, Double.NaN, "");
-        check("share no fix no link",
-                !shareNoFix.contains("openstreetmap")
-                && shareNoFix.contains("ETA: --"));
-
         // --- v0.5: history estimate ---
         check("saved woke 2x radius",
                 TripLogic.estimatedSavedMeters("woke", 500, 450) == 1000);
@@ -774,12 +757,10 @@ public class TestWake {
                         .contains("latitude=14.6760"));
         check("weather: age label",
                 WeatherLogic.ageLabel(0, 5 * 60000).contains("5 min"));
-        // Crash report + share honesty
+        // Crash report
         check("crash report format",
                 TripLogic.crashReport("0.20", "Phone", "now", "stack")
                         .contains("Version: 0.20"));
-        check("share: live deferred stated",
-                share.contains("live sharing is not included"));
 
         System.out.println("\n" + passed + " passed, " + failed + " failed");
         if (failed > 0) System.exit(1);

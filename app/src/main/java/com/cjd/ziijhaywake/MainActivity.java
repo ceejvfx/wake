@@ -514,8 +514,6 @@ public class MainActivity extends Activity {
             + "\u2022 Weather at your stop (Open-Meteo, only "
             + "when you tap; cached after)\n"
             + "\u2022 Accent themes, haptics, animations\n"
-            + "\u2022 Share trip snapshot, clearer that it is "
-            + "not live tracking\n"
             + "\u2022 Safer wake alarm: fresh-GPS and accuracy "
             + "checks, and GPS can no longer jump over your stop";
 
@@ -1947,16 +1945,6 @@ public class MainActivity extends Activity {
                     13, false, cInkSoft);
             floatHint.setPadding(dp(4), dp(8), dp(4), 0);
             page.addView(floatHint);
-            TextView share = softButton(page, "Share trip snapshot");
-            share.setOnClickListener(v -> shareTrip());
-            TextView shareHint = label("Sends your location, distance "
-                    + "and ETA right now \u2014 a one-time snapshot, "
-                    + "not live tracking. It will not update as "
-                    + "you move; live sharing is not included "
-                    + "yet (it would need a server and account).",
-                    13, false, cInkSoft);
-            shareHint.setPadding(dp(4), dp(8), dp(4), 0);
-            page.addView(shareHint);
             TextView saveRoute = softButton(page, "Save this route");
             saveRoute.setOnClickListener(v -> {
                 haptic(v);
@@ -2000,33 +1988,6 @@ public class MainActivity extends Activity {
         row.addView(col, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         return value;
-    }
-
-    private void shareTrip() {
-        TripState st = TripState.get();
-        if (!st.active) return;
-        if (Double.isNaN(st.userLat) || st.distanceM < 0) {
-            toast("Waiting for GPS \u2014 try sharing again in "
-                    + "a few seconds.");
-            return;
-        }
-        if (System.currentTimeMillis() - st.lastFixAt > 60_000) {
-            toast("GPS fix is old \u2014 the snapshot would be "
-                    + "stale. Try again once GPS refreshes.");
-            return;
-        }
-        haptic(pageHost);
-        String time = new SimpleDateFormat("h:mm a", Locale.US)
-                .format(new Date());
-        String text = TripLogic.shareText(st.placeName, st.distanceM,
-                st.radiusM, st.closingMps >= 0 ? st.closingMps
-                        : st.speedMps, st.userLat, st.userLon, time);
-        Intent send = new Intent(Intent.ACTION_SEND);
-        send.setType("text/plain");
-        send.putExtra(Intent.EXTRA_SUBJECT,
-                "My Wake trip to " + st.placeName);
-        send.putExtra(Intent.EXTRA_TEXT, text);
-        startActivity(Intent.createChooser(send, "Share trip snapshot"));
     }
 
     /** Destination for the Trip map: active trip, else first place. */
@@ -3961,8 +3922,7 @@ public class MainActivity extends Activity {
                 + "your stop's coordinates to Open-Meteo, and "
                 + "map tiles are fetched from OpenStreetMap. "
                 + "Nothing is fetched in the background for "
-                + "weather, and sharing a trip snapshot only "
-                + "sends what you choose in the share sheet.\n\n"
+                + "weather.\n\n"
                 + "Map data \u00A9 OpenStreetMap contributors; "
                 + "weather by Open-Meteo.",
                 14, false, cInkSoft);
