@@ -13,7 +13,7 @@ ever slept past their stop.
 
 ## Download
 
-**[Download Wake.apk](https://github.com/ceejvfx/ceejvfx-apps/releases/download/wake-v0.22/Wake.apk)** · v0.22 · Android 8.0+
+**[Download Wake.apk](https://github.com/ceejvfx/ceejvfx-apps/releases/download/wake-v0.23/Wake.apk)** · v0.23 · Android 8.0+
 
 Or get it free in the **CJ Hub** — the home of every CJVFX
 app: https://github.com/ceejvfx/ceejvfx-apps
@@ -89,6 +89,7 @@ on low-end phones.
 - **Trip history and stats** — past rides at a glance
 - **Light / Dark / Automatic theme**, accent colors, haptic
   taps and animations (each can be turned off)
+- **Friendly first run and Help** — a short dismissible guide (re-openable in Settings → Help, including the phone Alarm vibration setting to check), a one-tap Start trip button for your last place, empty screens that explain what goes there with the next tap, and Help topics for the alarm, offline use, permissions in plain words, and vibration / sound fixes
 - **What's new** after an update, and a copyable crash report
   if Wake ever crashes (saved on the phone only, never sent)
 

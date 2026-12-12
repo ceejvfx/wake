@@ -1,4 +1,6 @@
+import com.cjd.ziijhaywake.Friendly;
 import com.cjd.ziijhaywake.Geo;
+import com.cjd.ziijhaywake.GuideLogic;
 import com.cjd.ziijhaywake.NavLogic;
 import com.cjd.ziijhaywake.OfflineTiles;
 import com.cjd.ziijhaywake.Regions;
@@ -761,6 +763,54 @@ public class TestWake {
         check("crash report format",
                 TripLogic.crashReport("0.20", "Phone", "now", "stack")
                         .contains("Version: 0.20"));
+
+        // GuideLogic: one clear next action, never a dead end
+        check("guide: no places -> add first",
+                GuideLogic.nextAction(false, 0, false)
+                        == GuideLogic.ADD_FIRST_PLACE);
+        check("guide: last place -> one-tap start",
+                GuideLogic.nextAction(false, 2, true)
+                        == GuideLogic.START_LAST_PLACE);
+        check("guide: running trip -> view it",
+                GuideLogic.nextAction(true, 2, true)
+                        == GuideLogic.VIEW_TRIP);
+        check("guide: places, no last -> choose",
+                GuideLogic.nextAction(false, 2, false)
+                        == GuideLogic.CHOOSE_PLACE);
+        check("guide: labels",
+                GuideLogic.nextLabel(GuideLogic.ADD_FIRST_PLACE, null)
+                        .equals("Add your first place")
+                && GuideLogic.nextLabel(
+                        GuideLogic.START_LAST_PLACE, "School")
+                        .equals("Start trip to School")
+                && GuideLogic.nextLabel(GuideLogic.VIEW_TRIP, "Home")
+                        .equals("View trip to Home"));
+        check("guide: offline line exact",
+                GuideLogic.OFFLINE_LINE.contains(
+                        "Works offline")
+                && GuideLogic.GUIDE_TEXT.contains(
+                        GuideLogic.OFFLINE_LINE)
+                && GuideLogic.HELP_OFFLINE.contains(
+                        GuideLogic.OFFLINE_LINE));
+        check("guide: alarm vibration hint in guide + help",
+                GuideLogic.GUIDE_TEXT.contains("Alarm vibration")
+                && GuideLogic.HELP_VIBRATION.contains(
+                        "Alarm vibration")
+                && GuideLogic.HELP_VIBRATION.contains(
+                        "Test vibration"));
+        check("guide: help topics present",
+                GuideLogic.HELP_ALARM.contains("wake screen")
+                && GuideLogic.HELP_PERMISSIONS.contains("Location")
+                && GuideLogic.HELP_PERMISSIONS.contains(
+                        "Unrestricted battery"));
+        // Friendly formatting
+        check("friendly: bytes",
+                Friendly.formatBytes(512).equals("512 B")
+                && Friendly.formatBytes(1536).equals("1.5 KB")
+                && Friendly.formatBytes(-5).equals("0 B"));
+        check("friendly: when today",
+                Friendly.formatWhen(System.currentTimeMillis())
+                        .startsWith("Today"));
 
         System.out.println("\n" + passed + " passed, " + failed + " failed");
         if (failed > 0) System.exit(1);

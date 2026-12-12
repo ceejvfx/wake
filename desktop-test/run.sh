@@ -13,5 +13,7 @@ mkdir -p desktop-test/classes
     app/src/main/java/com/cjd/ziijhaywake/Regions.java \
     app/src/main/java/com/cjd/ziijhaywake/MiniJson.java \
     app/src/main/java/com/cjd/ziijhaywake/WeatherLogic.java \
+    app/src/main/java/com/cjd/ziijhaywake/GuideLogic.java \
+    app/src/main/java/com/cjd/ziijhaywake/Friendly.java \
     desktop-test/TestWake.java
 "$JDK/java" -cp desktop-test/classes TestWake
