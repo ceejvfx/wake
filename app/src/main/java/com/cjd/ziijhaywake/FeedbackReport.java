@@ -1,7 +1,7 @@
 package com.cjd.ziijhaywake;
 
 import android.app.Activity;
-import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
@@ -23,7 +23,6 @@ import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -88,12 +87,9 @@ public final class FeedbackReport {
         String draft = prefs.getString(KEY_DRAFT, "");
         String startText = !queued.isEmpty() ? queued : draft;
 
-        ScrollView scroll = new ScrollView(activity);
         LinearLayout box = new LinearLayout(activity);
         box.setOrientation(LinearLayout.VERTICAL);
-        int pad = dp(activity, 22);
-        box.setPadding(pad, dp(activity, 8), pad, dp(activity, 8));
-        scroll.addView(box);
+        box.setPadding(0, dp(activity, 2), 0, dp(activity, 4));
 
         box.addView(label(activity,
                 "Nothing is sent by this app. There is no account "
@@ -218,18 +214,14 @@ public final class FeedbackReport {
         clear.setOnClickListener(v -> clearSaved(activity));
         box.addView(clear, fullWidth(activity, 8));
 
-        AlertDialog dialog = new AlertDialog.Builder(activity)
-                .setTitle(title)
-                .setView(scroll)
-                .setNegativeButton("Close", null)
-                .create();
-        dialog.setCanceledOnTouchOutside(true);
+        Dialog dialog = WakeDialog.show(activity, title, box,
+                new WakeDialog.Button("Close",
+                        WakeDialog.Style.SOFT, null));
         dialog.setOnDismissListener(d -> {
             messageField = null;
             attachStatus = null;
             removeButton = null;
         });
-        dialog.show();
     }
 
     /** Call from the host activity's onActivityResult. True when
