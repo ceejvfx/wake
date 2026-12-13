@@ -153,6 +153,10 @@ public class MainActivity extends Activity {
     private TextView tripSpeedChip, fullSpeedChip;
     private TextView tripVoiceBtn, fullVoiceBtn;
     private OfflineMaps offlineMaps;
+    // Map-download progress dialog (mirrors MapDownloadService;
+    // hiding it never cancels the download).
+    private android.app.Dialog mapDownloadDialog;
+    private MapDownloadService.Listener mapDownloadListener;
     private TextToSpeech tts;
     private boolean ttsReady;
     private Dialog fullDialog;
@@ -340,6 +344,26 @@ public class MainActivity extends Activity {
         stopPreview();
     }
 
+    @Override
+    protected void onResume() {
+        super.onResume();
+        // A map download may have finished while the app was
+        // away (its notification already told the user); pick
+        // up the result once so lists and coverage refresh.
+        if (!MapDownloadService.running
+                && mapDownloadDialog == null) {
+            OfflineMaps.Result r =
+                    MapDownloadService.consumeFinished();
+            if (r != null) {
+                boolean region =
+                        MapDownloadService.pendingIsRegion();
+                toastMapDownloadResult(r,
+                        MapDownloadService.pendingName(), region);
+                showTab(region ? 3 : currentTab);
+            }
+        }
+    }
+
     /**
      * Back moves one step inside Wake first (BackLogic): the
      * full-screen map or a dialog closes back to the screen
@@ -405,6 +429,10 @@ public class MainActivity extends Activity {
             backCallback = null;
         }
         try { unregisterReceiver(pipReceiver); } catch (Exception ignored) {}
+        if (mapDownloadListener != null) {
+            MapDownloadService.clearListener(mapDownloadListener);
+            mapDownloadListener = null;
+        }
         stopVoice();
         if (tts != null) { tts.shutdown(); tts = null; }
         super.onDestroy();
@@ -1796,9 +1824,26 @@ public class MainActivity extends Activity {
 
     private void startOfflineDownload(long placeId, String name,
                                       double lat, double lon) {
+        if (MapDownloadService.running) {
+            showMapDownloadDialog();
+            return;
+        }
+        MapDownloadService.startPlace(this, placeId, name, lat, lon);
+        showMapDownloadDialog();
+    }
+
+    /** Progress dialog mirroring MapDownloadService. Hiding it
+     *  (Hide button, Back, outside tap) never cancels: the
+     *  download keeps running and stays visible in its
+     *  notification. Only "Cancel download" stops it. */
+    private void showMapDownloadDialog() {
+        if (mapDownloadDialog != null
+                && mapDownloadDialog.isShowing()) return;
+        final boolean region = MapDownloadService.isRegion;
+        final String name = MapDownloadService.displayName;
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(22), dp(10), dp(22), dp(4));
+        box.setPadding(0, dp(2), 0, 0);
         TextView status = label("Starting\u2026", 15, false, cInk);
         box.addView(status);
         ProgressBar bar = new ProgressBar(this, null,
@@ -1809,47 +1854,75 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(12));
         blp.topMargin = dp(12);
         box.addView(bar, blp);
-        boolean[] cancelled = {false};
-        AlertDialog dialog = showDialog(new AlertDialog.Builder(this)
-                .setTitle("Downloading offline map")
-                .setView(box)
-                .setNegativeButton("Cancel download",
-                        (d, w) -> cancelled[0] = true)
-                .setOnCancelListener(d -> cancelled[0] = true), false);
-        bg.execute(() -> {
-            OfflineMaps.Result r = offlineMaps.download(placeId, lat, lon,
-                    new OfflineMaps.Progress() {
-                        @Override public void onProgress(int done,
-                                int total, long bytes) {
-                            runOnUiThread(() -> {
-                                bar.setProgress(total == 0 ? 100
-                                        : done * 100 / total);
-                                status.setText(done + " / " + total
-                                        + " tiles \u00B7 "
-                                        + OfflineTiles.formatBytes(bytes));
-                            });
-                        }
-                        @Override public boolean isCancelled() {
-                            return cancelled[0];
-                        }
-                    });
-            runOnUiThread(() -> {
-                dialog.dismiss();
-                if (r.cancelled) {
-                    toast("Download cancelled. Tiles already saved "
-                            + "stay on your phone.");
-                } else if (r.failed > 0) {
-                    toast("Downloaded " + r.downloaded + " tiles; "
-                            + r.failed + " failed (offline?). "
-                            + "Tap again to finish.");
-                } else {
-                    toast("Offline map for " + name + " ready: "
-                            + OfflineTiles.formatBytes(r.bytes)
-                            + ". The trip map now works offline there.");
+        TextView hint = label("You can hide this and keep using "
+                + "your phone \u2014 progress stays in the "
+                + "notification.", 13, false, cInkSoft);
+        hint.setPadding(0, dp(10), 0, 0);
+        box.addView(hint);
+        mapDownloadListener = new MapDownloadService.Listener() {
+            @Override public void onProgress(int done, int total,
+                                             long bytes) {
+                bar.setProgress(total == 0 ? 0
+                        : done * 100 / total);
+                status.setText(done + " / " + total + " tiles \u00B7 "
+                        + OfflineTiles.formatBytes(bytes));
+            }
+            @Override public void onFinished(OfflineMaps.Result r,
+                                             String n,
+                                             boolean isRegion) {
+                MapDownloadService.consumeFinished();
+                if (mapDownloadDialog != null) {
+                    mapDownloadDialog.dismiss();
                 }
-                showTab(currentTab);
-            });
+                toastMapDownloadResult(r, n, isRegion);
+                showTab(isRegion ? 3 : currentTab);
+            }
+        };
+        MapDownloadService.setListener(mapDownloadListener);
+        mapDownloadDialog = WakeDialog.show(this,
+                region ? "Downloading " + name
+                        : "Downloading offline map",
+                box,
+                new WakeDialog.Button("Hide",
+                        WakeDialog.Style.PRIMARY, null),
+                new WakeDialog.Button("Cancel download",
+                        WakeDialog.Style.DESTRUCTIVE,
+                        () -> MapDownloadService.cancel(this)));
+        mapDownloadDialog.setOnDismissListener(d -> {
+            if (mapDownloadListener != null) {
+                MapDownloadService.clearListener(
+                        mapDownloadListener);
+                mapDownloadListener = null;
+            }
+            mapDownloadDialog = null;
         });
+        // Show the current numbers right away (reopen case).
+        mapDownloadListener.onProgress(MapDownloadService.done,
+                MapDownloadService.total, MapDownloadService.bytes);
+    }
+
+    private void toastMapDownloadResult(OfflineMaps.Result r,
+                                        String name,
+                                        boolean region) {
+        if (r.cancelled) {
+            toast(region
+                    ? "Download cancelled. Tiles already saved "
+                            + "stay; tap Download to resume."
+                    : "Download cancelled. Tiles already saved "
+                            + "stay on your phone.");
+        } else if (r.failed > 0) {
+            toast("Downloaded " + r.downloaded + " tiles; "
+                    + r.failed + " failed (offline?). "
+                    + "Tap again to finish.");
+        } else if (region) {
+            toast(name + " map ready: "
+                    + OfflineTiles.formatBytes(r.bytes)
+                    + ". It now works offline.");
+        } else {
+            toast("Offline map for " + name + " ready: "
+                    + OfflineTiles.formatBytes(r.bytes)
+                    + ". The trip map now works offline there.");
+        }
     }
 
     private void confirmDeleteOffline(long placeId, String name,
@@ -2035,62 +2108,12 @@ public class MainActivity extends Activity {
     }
 
     private void startRegionDownload(Regions.Region r) {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(22), dp(10), dp(22), dp(4));
-        TextView status = label("Starting\u2026", 15, false, cInk);
-        box.addView(status);
-        ProgressBar bar = new ProgressBar(this, null,
-                android.R.attr.progressBarStyleHorizontal);
-        bar.setMax(100);
-        bar.setProgressTintList(ColorStateList.valueOf(cAccent));
-        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(12));
-        blp.topMargin = dp(12);
-        box.addView(bar, blp);
-        boolean[] cancelled = {false};
-        AlertDialog dialog = showDialog(new AlertDialog.Builder(this)
-                .setTitle("Downloading " + r.name)
-                .setView(box)
-                .setNegativeButton("Cancel download",
-                        (d, w) -> cancelled[0] = true)
-                .setOnCancelListener(d -> cancelled[0] = true), false);
-        bg.execute(() -> {
-            OfflineMaps.Result res = offlineMaps.downloadRegion(r,
-                    new OfflineMaps.Progress() {
-                        @Override public void onProgress(int done,
-                                int total, long bytes) {
-                            runOnUiThread(() -> {
-                                bar.setProgress(total == 0 ? 100
-                                        : done * 100 / total);
-                                status.setText(done + " / " + total
-                                        + " tiles \u00B7 "
-                                        + OfflineTiles.formatBytes(
-                                                bytes));
-                            });
-                        }
-                        @Override public boolean isCancelled() {
-                            return cancelled[0];
-                        }
-                    });
-            runOnUiThread(() -> {
-                dialog.dismiss();
-                if (res.cancelled) {
-                    toast("Download cancelled. Tiles already "
-                            + "saved stay; tap Download to resume.");
-                } else if (res.failed > 0) {
-                    toast("Downloaded " + res.downloaded
-                            + " tiles; " + res.failed
-                            + " failed (offline?). Tap again "
-                            + "to finish.");
-                } else {
-                    toast(r.name + " map ready: "
-                            + OfflineTiles.formatBytes(res.bytes)
-                            + ". It now works offline.");
-                }
-                showTab(3);
-            });
-        });
+        if (MapDownloadService.running) {
+            showMapDownloadDialog();
+            return;
+        }
+        MapDownloadService.startRegion(this, r.code, r.name);
+        showMapDownloadDialog();
     }
 
     private void confirmDeleteRegion(Regions.Region r) {
